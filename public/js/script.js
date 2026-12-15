@@ -250,6 +250,10 @@ if (matchRegion) {
     else if (event.target.closest('[data-use-demo-location]')) useDemoLocation();
     else if (event.target.closest('[data-use-demo-merchants]')) { demoMerchantsChosen = true; loadMatch(false); }
     else if (event.target.closest('[data-use-live-merchants]')) { demoMerchantsChosen = false; loadMatch(false); }
+    else if (event.target.closest('[data-broaden-search]')) {
+      demoMerchantsChosen = false;
+      fetch('/recommendation/broaden', { method: 'POST', headers: { 'X-Requested-With': 'smart-match' } }).then(function() { loadMatch(true); }, function() { loadMatch(true); });
+    }
     else if (event.target.closest('[data-continue-anyway]')) loadMatch(false, { continueAnyway: true });
   });
 }

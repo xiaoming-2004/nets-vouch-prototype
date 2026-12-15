@@ -597,10 +597,12 @@ test('TEST V: Google failure (missing key, error, timeout, malformed) keeps Smar
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const failed = await v.request('/smart-match/result');
   assert.equal(failed.status, 200);
-  assert.match(failed.html, /couldn’t reach Google Places/);
-  assert.match(failed.html, /data-retry-search/);
-  assert.match(failed.html, /data-use-demo-location/);
-  assert.ok(!failed.html.includes('data-merchant-id='), 'no curated merchant is passed off as a live result');
+  // Approved behaviour: live failure falls back to a fictional merchant, clearly labelled, with a live retry.
+  assert.match(failed.html, /Demo merchant — live nearby results are unavailable/);
+  assert.match(failed.html, /The request to Google failed before a reply arrived\./, 'the specific reason is kept');
+  assert.match(failed.html, /data-use-live-merchants/);
+  assert.match(failed.html, />Retry live search</);
+  assert.ok(!/real place near you|is nearby/.test(failed.html), 'a fictional merchant is never described as near the device');
   // With no Google key at all the curated demo merchants are used and labelled as such.
   delete process.env.GOOGLE_PLACES_API_KEY;
   const curated = await visitor().request('/smart-match/result');
@@ -936,8 +938,12 @@ test('TEST N: pool exhaustion never recycles any rejected merchant', async funct
   assert.notEqual(second, first);
   await rejectCurrent(v, second, 'not-in-mood');
   const exhausted = await v.request('/smart-match/result');
-  assert.equal(merchantIdOf(exhausted.html), null);
-  assert.match(exhausted.html, /No more nearby places found within your filters so far\./, 'Anything never mentions a craving or mood');
+  // Live results are exhausted: no rejected live place returns. The approved fallback offers a fictional,
+  // clearly labelled demo merchant instead.
+  const after = merchantIdOf(exhausted.html);
+  assert.ok(after !== first && after !== second, 'a rejected merchant is never recycled');
+  assert.ok(!/^google-/.test(after || ''), 'the fallback is the fictional pool, never a repeated live place');
+  assert.match(exhausted.html, /Demo merchant — live nearby results are unavailable/);
   assert.ok(!/craving and mood/.test(exhausted.html));
   assert.equal(mock.getCalls(), 3, 'the pool is used first; only then the remaining two rungs of the 3-request budget are spent');
 });

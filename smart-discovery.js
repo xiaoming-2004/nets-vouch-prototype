@@ -79,9 +79,11 @@ const DIET_TERMS = [
   { diet: 'vegetarian', pattern: '(?:vegetarian|veggie|meatless)' }
 ];
 // Constraints this build cannot check against any merchant data.
-const UNHANDLED_CONSTRAINT_PATTERN = /\b(allerg\w*|gluten|kosher|lactose|dairy|nut|nuts|peanut|peanuts|shellfish|pork|beef|pescatarian|pescetarian|keto|diabetic|diabetes|sodium|low[- ]carb|sugar[- ]free|diet|dietary)\b/i;
+const UNHANDLED_CONSTRAINT_PATTERN = /\b(allerg\w*|gluten|kosher|lactose|dairy|nut|nuts|peanut|peanuts|shellfish|pescatarian|pescetarian|keto|diabetic|diabetes|sodium|low[- ]carb|sugar[- ]free|diet|dietary)\b/i;
 const NO_RESTRICTION_PATTERN = /\b(?:no|without|don'?t have any|dont have any|doesn'?t have any|zero)\s+(?:dietary\s+)?(?:restrictions?|requirements?|preferences?|limits?)\b/gi;
 const FILLER_NEGATED_PHRASE = new RegExp('\\b' + NEGATORS + '[\\s-]+(?:\\w+\\s+){0,2}?(?:halal|muslim|vegan|vegetarian|veggie|meatless|plant[- ]based)\\b', 'gi');
+
+const MEAT_EXCLUSION_PATTERN = new RegExp('\\b' + NEGATORS + '[\\s-]+(?:\\w+\\s+){0,2}?(?:pork|beef)\\b|\\b(?:pork|beef)[\\s-]+free\\b', 'gi');
 
 function detectConstraints(rawText) {
   const text = String(rawText || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -109,6 +111,9 @@ function detectConstraints(rawText) {
   const requirement = found.indexOf('vegan') !== -1 ? 'vegan' : found[0] || null;
   result.dietary = requirement;
   const unhandled = working.match(new RegExp(UNHANDLED_CONSTRAINT_PATTERN.source, 'gi')) || [];
+  // Pork and beef are dishes ("roasted pork rice") unless the user is excluding them ("no pork", "beef-free").
+  const meatExclusions = working.match(MEAT_EXCLUSION_PATTERN) || [];
+  meatExclusions.forEach(function(phrase) { unhandled.push((/pork/i.test(phrase) ? 'pork' : 'beef')); });
   // "diet"/"dietary" alone is not a constraint when the only mention was "no dietary restrictions".
   result.unhandled = Array.from(new Set(unhandled.map(function(w) { return w.toLowerCase(); })));
   result.cleanedText = working.replace(/\s+/g, ' ').trim();

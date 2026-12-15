@@ -1771,16 +1771,16 @@ async function interpretSearchIntent(profile, options) {
     if (!process.env[SEARCH_INTENT_PROVIDER.keyEnv]) throw new Error('no interpretation key');
     const content = await callIntentProvider(raw, mood, detected);
     const intent = validateIntentResponse(content, raw, mood, rules, merged);
-    logDiscovery('Smart Match interpretation: GROQ' + (intent.unrestricted ? ' (unrestricted)' : ' -> "' + intent.searchQuery + '"'));
+    logDiscovery('Smart Match interpretation: GROQ' + (intent.unrestricted ? ' (unrestricted)' : ' (specific search)'));
     return { intent: intent };
   } catch (error) {
     // The raw words are safe to search only when no negation is left unresolved.
     if (UNRESOLVED_NEGATION_PATTERN.test(rules.searchQuery)) {
-      logDiscovery('Interpretation unavailable (' + error.message + '): negation cannot be preserved safely');
+      logDiscovery('Interpretation unavailable (' + safeErrorLabel(error) + '): negation cannot be preserved safely');
       return { clarification: clarification('interpretation-unavailable', 'We could not interpret that request just now ("' +
         raw + '"), and it contains a "no/not/without". Rephrase it without the negative, or try again.', false) };
     }
-    logDiscovery('Interpretation unavailable (' + error.message + '): using the raw words');
+    logDiscovery('Interpretation unavailable (' + safeErrorLabel(error) + '): using the raw words');
     return { intent: rules };
   }
 }
@@ -1874,7 +1874,7 @@ async function advanceDiscovery(demo, search, origin, needed) {
       registerDemoMerchant(stored);
       demo.nearbyMerchants.push(stored);
     });
-    logDiscovery('GOOGLE DISCOVERY rung ' + rung + ' m: ' + (useNearby ? 'nearby' : 'text "' + search.intent.searchQuery + '"') +
+    logDiscovery('GOOGLE DISCOVERY rung ' + rung + ' m: ' + (useNearby ? 'nearby' : 'text') +
       ', ' + result.rawCount + ' returned, pool ' + demo.nearbyMerchants.length + ', requests used ' + state.requestsUsed);
   }
   return { ok: true, requests: requests };
@@ -1909,6 +1909,13 @@ async function getNearbyMerchants(location, sessionLabel, craving, maxDistanceMi
 
 function resetMatchContinuation(demo) {
   demo.matchContinuation = null;
+}
+
+// Error name or HTTP-style code only: never a message that could echo a request or response body.
+function safeErrorLabel(error) {
+  const text = String(error && error.message || '');
+  const status = /\b([45]\d\d)\b/.exec(text);
+  return (error && error.name || 'Error') + (status ? ' ' + status[1] : '');
 }
 
 function logDiscovery(message) {
@@ -2295,7 +2302,7 @@ function getTargetedFallback(candidates, profile, feedbackItems) {
 // provider yields a valid ranking so the caller uses the deterministic fallback.
 async function getAIRanking(profile, eligible, feedbackItems, demo) {
   const messages = buildRankingMessages(profile, eligible, feedbackItems, demo);
-  logDiscovery('Ranking input: ' + messages[1].content);
+  logDiscovery('Ranking input: ' + eligible.length + ' candidates');
   const providers = availableRankingProviders();
   const deadline = Date.now() + requestBudget.callTimeout(AI_RANKING_TIMEOUT_MS);
   for (let i = 0; i < providers.length; i++) {
@@ -2310,13 +2317,13 @@ async function getAIRanking(profile, eligible, feedbackItems, demo) {
       const rankingProvider = structured ? Object.assign({}, provider, { extra: Object.assign({}, provider.extra,
         { response_format: rankingResponseFormat(profile, eligible) }) }) : provider;
       const content = await callResearchProvider(rankingProvider, messages, remaining);
-      logDiscovery('Ranking response (' + provider.label + '): ' + content);
+      logDiscovery('Ranking response (' + provider.label + '): received');
       const ranking = validateRankingResponse(content, eligible, profile);
       logDiscovery('Smart Match ranker: ' + provider.label + '\nFits: ' + JSON.stringify(selectedFits(ranking)));
       ranking.provider = provider.label;
       return ranking;
     } catch (error) {
-      logDiscovery('Groq ranking failed: ' + error.message);
+      logDiscovery('Groq ranking failed: ' + safeErrorLabel(error));
     }
   }
   throw new Error(providers.length ? 'no ranking provider returned a valid ranking' : 'no ranking provider key');
@@ -2332,6 +2339,25 @@ function eligibilityDiagnostics(profile, nearbyMerchants, excludedIds, demo) {
     else if (classifyMealEligibility(m) !== MEAL_ELIGIBILITY.MEAL) counts.nonMeal += 1;
   });
   return Object.keys(counts).map(function(k) { return k + ' ' + counts[k]; }).join(', ');
+}
+
+// Sanitised funnel for development diagnostics: how many returned places each rule removed. Counts only -
+// no names, IDs, coordinates or text.
+function funnelCounts(profile, pool, excludedIds, demo) {
+  const c = { pool: pool.length, closedOrUnavailable: 0, rejectedOrShown: 0, distance: 0, budget: 0, dietary: 0,
+    noCampaign: 0, notAMeal: 0, remaining: 0 };
+  pool.forEach(function(m) {
+    if (!m.available) c.closedOrUnavailable += 1;
+    else if (wasMerchantRejected(m.id, excludedIds)) c.rejectedOrShown += 1;
+    else if (!budgetAllows(m, profile)) c.budget += 1;
+    else if (!(merchantDistanceForLimit(m) <= profileDistanceLimit(profile))) c.distance += 1;
+    else if (getDietaryMatchState(m, profile.dietaryPreference) === MATCH_STATE.NON_MATCH) c.dietary += 1;
+    else if (!findCampaignForMerchant(m, demo)) c.noCampaign += 1;
+  });
+  c.remaining = getEligibleMerchants(profile, pool, excludedIds, demo).length;
+  c.notAMeal = Math.max(0, pool.length - c.closedOrUnavailable - c.rejectedOrShown - c.budget - c.distance -
+    c.dietary - c.noCampaign - c.remaining);
+  return Object.keys(c).map(function(k) { return k + ' ' + c[k]; }).join(', ');
 }
 
 function getEligibleMerchants(profile, nearbyMerchants, rejectedMerchantIds, demo) {
@@ -2489,27 +2515,14 @@ function matchStateLabel(state) {
 function logSmartMatchDebug(profile, feedbackItems, candidates, noCloserMatch, excludedCount, recycled) {
   if (process.env.NODE_ENV === 'production') return;
   const lastFeedback = getLastFeedback(feedbackItems);
+  // Counts and labels only: no merchant names or IDs, no typed text, no coordinates.
   const lines = ['=== SMART MATCH DEBUG ==='];
-  lines.push('Preferences: dietary=' + profile.dietaryPreference + ', mood=' + (profile.moodCuisine || 'any') +
-    ', craving=' + (profile.craving || 'none'));
+  lines.push('Preferences: dietary=' + profile.dietaryPreference + ', mood=' + (isActiveMood(profile.moodCuisine) ? 'set' : 'any') +
+    ', craving=' + (isSpecificCraving(profile.craving) ? 'specific' : 'none'));
   lines.push('Previously shown/rejected excluded: ' + excludedCount + (recycled ? ' (pool exhausted - recycling oldest-shown)' : ''));
-  const cravingMentions = isSpecificCraving(profile.craving) ?
-    candidates.filter(function(m) { return merchantMentionsCraving(m, profile.craving); }).length : null;
-  if (cravingMentions !== null) lines.push('Literal craving mentions: ' + cravingMentions);
   lines.push('Eligible candidates: ' + candidates.length);
-  lines.push('Last rejection: ' + (lastFeedback ?
-    lastFeedback.reason + ' (' + (lastFeedback.merchantId || 'unknown') + ')' : 'none'));
+  lines.push('Last rejection reason: ' + (lastFeedback ? lastFeedback.reason : 'none'));
   if (noCloserMatch) lines.push('Too-far constraint: no eligible candidate is closer than the rejected merchant');
-  candidates.slice(0, 10).forEach(function(m, index) {
-    lines.push((index + 1) + '. ' + m.merchantName + ' [' + m.id + '] distanceMetres=' +
-      merchantDistanceMetres(m) + ' category=' + m.category +
-      ' cuisineTags=' + JSON.stringify(merchantCuisineTags(m)) +
-      ' dietary=' + JSON.stringify(m.dietary) +
-      ' parentVenue=' + (m.parentVenueName || 'none') +
-      ' preferenceMatch=' + matchStateLabel(getDietaryMatchState(m, profile.dietaryPreference)) +
-      ' moodMatch=' + matchStateLabel(getMoodMatchState(m, profile.moodCuisine)) +
-      ' cravingMention=' + merchantMentionsCraving(m, profile.craving));
-  });
   logDiscovery(lines.join('\n'));
 }
 
@@ -2566,7 +2579,7 @@ async function getSmartRecommendation(profile, nearbyMerchants, rejectedMerchant
   // matching capability survive. No provider call, so this costs nothing and never delays the card.
   const dietary = applyDietaryPolicy(constraint.candidates, profile.dietaryPreference);
   const candidates = dietary.candidates;
-  logDiscovery('SMART MATCH POOL: ' + JSON.stringify({ craving: profile.craving || '', mood: normaliseMoodCuisine(profile.moodCuisine), candidates: candidates.map(function(m) { return Object.assign(rankingFacts(m), { searchQueries: m.searchQueries || [] }); }) }));
+  logDiscovery('SMART MATCH POOL: ' + candidates.length + ' candidates');
   logSmartMatchDebug(profile, feedbackItems, candidates, constraint.noCloserMatch, excludedIds.length, recycled);
   if (candidates.length === 0) {
     return { merchant: null, reason: null, noCloserMatch: false,
@@ -2579,7 +2592,7 @@ async function getSmartRecommendation(profile, nearbyMerchants, rejectedMerchant
   // exercised with live-shaped fixtures; no route ever sets it.
   if ((options && options.deterministic) || (!(options && options.useRanker) && candidates.every(isLiveMerchant))) {
     const nearest = candidates.slice().sort(searchDiscovery.compareByDistance)[0];
-    logDiscovery('Selection source: DISTANCE -> ' + nearest.merchantName);
+    logDiscovery('Selection source: DISTANCE -> selected');
     return { merchant: nearest, reason: null, relevance: null, selectionSource: 'DISTANCE', noCloserMatch: false };
   }
 
@@ -2593,7 +2606,7 @@ async function getSmartRecommendation(profile, nearbyMerchants, rejectedMerchant
       if (ranking.merchantId === null) return { merchant: null, reason: ranking.reason, aiFits: selectedFits(ranking), selectionSource: ranking.provider, noSuitableMatch: true, noCloserMatch: false };
       const aiMerchant = findMerchantById(promptCandidates, ranking.merchantId);
       if (aiMerchant) {
-        logDiscovery('Selection source: ' + ranking.provider + ' -> ' + aiMerchant.merchantName +
+        logDiscovery('Selection source: ' + ranking.provider +
           ' (relevance: ' + ranking.relevance + ')');
         // A budget verdict needs a real price behind it.
         const budgetFit = aiMerchant.price === null ? 'unknown' : ranking.budgetFit;
@@ -2614,7 +2627,7 @@ async function getSmartRecommendation(profile, nearbyMerchants, rejectedMerchant
     fallback.merchant = getFallbackRecommendation(fallbackCandidates, feedbackItems, profile);
   }
   logDiscovery('Smart Match ranker: RULES');
-  logDiscovery('Selection source: FALLBACK -> ' + (fallback.merchant ? fallback.merchant.merchantName : 'none'));
+  logDiscovery('Selection source: FALLBACK (' + (fallback.merchant ? 'selected' : 'none') + ')');
   return { merchant: fallback.merchant, reason: fallback.reason, noCloserMatch: false,
     aiFits: null, selectionSource: 'FALLBACK', noSuitableMatch: !fallback.merchant };
 }
@@ -2661,7 +2674,7 @@ function buildMatchExplanation(profile, merchant, campaign, aiReason, aiRelevanc
   }
   // The provider's own category, only when nothing above has already described the food.
   const categoryName = merchantCategoryNames(merchant)[0];
-  if (parts.length === 0 && categoryName) parts.push('a ' + categoryName.toLowerCase() + ' nearby');
+  if (parts.length === 0 && categoryName) parts.push('a ' + categoryName.toLowerCase() + (isLiveMerchant(merchant) ? ' nearby' : ''));
   // A measured distance may be quoted; a demo minute estimate may not, so that case states the
   // walking-range rule that actually applied instead.
   if (parts.length < 3) {
@@ -3002,6 +3015,15 @@ function matchView(demo, recommendation, extras) {
     // curated Woodlands merchants never pass as live results elsewhere.
     locationNotice: Boolean(context.usingDemoLocation) || demo.nearbySource !== 'google' || Boolean(demo.nearbyDemoFallback),
     demoMerchants: demo.nearbySource === 'local-fallback' || Boolean(demo.nearbyDemoFallback),
+    autoFallback: Boolean(demo.autoFallback),
+    autoFallbackReason: demo.autoFallback && demo.autoFallback.reason || null,
+    canBroaden: isSpecificCraving(demo.profile.craving),
+    // What the live result is: the closest qualifying place Google returned for this search. Menu availability
+    // is never confirmed, so the label says so.
+    searchLabel: recommendation && isLiveMerchant(recommendation) ? {
+      closest: (demo.rejectedMerchantIds || []).length ? 'Next closest matching result found' : 'Closest matching result found',
+      foundFor: describeFoodInput(demo.profile) || 'nearby food'
+    } : null,
     accuracyNote: accuracy !== null && accuracy > 100 ? 'Location accuracy about ' + Math.round(accuracy) + ' m, so distances are approximate.' : null,
     campaign: recommendation ? findCampaignForMerchant(recommendation, demo) : null,
     matchReasons: recommendation ? getMatchReasons(demo.profile, recommendation, demo.recommendationFeedback,
@@ -3141,13 +3163,14 @@ app.post('/setup-preferences', function(req, res) {
 // them with each active discovery request (POST /smart-match/result); there is no location endpoint.
 
 // Safe one-line diagnostics for a finished matching request (no keys, no user data).
-function logMatchDiagnostics(budget, outcome) {
+function logMatchDiagnostics(budget, outcome, extra) {
   const providers = Object.keys(budget.trace.providers).map(function(name) {
     const p = budget.trace.providers[name];
     return name + ' ' + p.calls + 'x/' + p.ms + 'ms' + (p.failed ? ' (' + p.failed + ' failed)' : '');
   }).join(', ') || 'none';
   logDiscovery('SMART MATCH REQUEST ' + budget.elapsed() + 'ms of ' + budget.totalMs + 'ms budget' +
     '\nOutcome: ' + outcome +
+    (extra ? '\n' + extra : '') +
     '\nProvider calls: ' + providers +
     (budget.trace.deadlineHit ? '\nDeadline reached: ' + budget.trace.notes.filter(function(n) { return n.indexOf('deadline') === 0; }).join('; ') : ''));
 }
@@ -3166,11 +3189,39 @@ function unknownPriceWouldAdd(profile, pool, demo) {
 // Plain-language reason for a failed Google request. Only the sanitised note is used (an HTTP status,
 // 'timeout', 'deadline' or 'malformed response') - never a key, header, coordinate or response body.
 // What the user actually asked for, for empty-state copy: null for "Anything" (no craving, no mood chip).
+function skipCloserFlag(demo) { return Boolean(demo.matchContinuation && demo.matchContinuation.skipCloser); }
+
+// Fictional merchants are evaluated in a separate pool and only adopted when one actually satisfies the
+// diet, budget and rejection history. Live and fictional pools are never mixed.
+async function tryAutoDemoFallback(demo, origin, profile, reason) {
+  const curated = copyObjects(fallbackMerchants);
+  const result = await getSmartRecommendation(profile, hydratePool(curated, origin), demo.rejectedMerchantIds,
+    demo.recommendationFeedback, demo, demo.shownMerchantIds, { skipTooFar: true, deterministic: true, allowRecycle: !demo.matchContinuation });
+  if (!result.merchant) return null;
+  demo.nearbyMerchants = curated;
+  demo.nearbySource = 'local-fallback';
+  demo.nearbyDemoFallback = true;
+  demo.searchState = null;
+  demo.autoFallback = { reason: reason };
+  return result;
+}
+
 function describeFoodInput(profile) {
   const parts = [];
   if (isSpecificCraving(profile.craving)) parts.push('“' + profile.craving + '”');
   if (isActiveMood(profile.moodCuisine)) parts.push(getMoodCuisineLabel(profile.moodCuisine));
   return parts.length ? parts.join(' · ') : null;
+}
+
+function searchDiagnostics(demo, search, origin) {
+  const state = search && search.state;
+  if (!state) return 'Search: none (curated demo pool or no live search)';
+  const intent = search.intent || {};
+  const pool = hydratePool(demo.nearbyMerchants, origin);
+  return 'Search: ' + (intent.unrestricted ? 'nearby' : 'text') + (intent.source ? ' (' + intent.source + ')' : '') +
+    ', rungs done [' + state.rungsDone.join(',') + '] m, requests ' + state.requestsUsed + '/' + searchDiscovery.MAX_DISCOVERY_REQUESTS +
+    ', last provider status ' + (state.lastError || 'ok') +
+    '\nFunnel: ' + funnelCounts(search.profile, pool, (demo.rejectedMerchantIds || []).concat(demo.shownMerchantIds || []), demo);
 }
 
 function describeDiscoveryFailure(note) {
@@ -3208,7 +3259,10 @@ function bodyFlag(value) { return value === true || value === 'true'; }
 app.post('/smart-match/result', async function(req, res) {
   const demo = req.session.demo;
   const body = req.body || {};
-  const demoMerchants = bodyFlag(body.demoMerchants);
+  // After an automatic fictional fallback, continuation requests stay in that pool until the user starts a
+  // deliberate new search (Find my match / Retry live search), which sends fresh:true and tries live again.
+  const stayInFallback = Boolean(demo.autoFallback) && !bodyFlag(body.fresh) && !demo.recommendationAccepted;
+  const demoMerchants = bodyFlag(body.demoMerchants) || stayInFallback;
   const usingDemoLocation = bodyFlag(body.demo) || demoMerchants;
   const latitude = bodyNumber(body.latitude);
   const longitude = bodyNumber(body.longitude);
@@ -3222,11 +3276,13 @@ app.post('/smart-match/result', async function(req, res) {
   try {
     await requestBudget.runWithBudget(budget, async function() {
       const live = Boolean(process.env.GOOGLE_PLACES_API_KEY) && !demoMerchants;
+      let diagLine = null;   // sanitised funnel counts for development logs
       // Switching between live Google results and the curated demo merchants (an explicit user choice)
       // starts a new cycle: the two pools are never mixed.
       const modeSwitch = !demo.recommendationAccepted && demo.nearbySource !== null &&
         (demoMerchants ? demo.nearbySource === 'google' : demo.nearbySource === 'local-fallback');
       if (modeSwitch) {
+        demo.autoFallback = null;
         demo.selectedMerchantId = null; demo.selectedMerchantReason = null; demo.selectedMerchantRelevance = null;
         demo.nearbyMerchants = []; demo.searchState = null; demo.nearbySource = null;
         resetMatchContinuation(demo);
@@ -3234,6 +3290,7 @@ app.post('/smart-match/result', async function(req, res) {
       // A deliberate new "Find my match" starts a fresh search cycle (the origin may have changed);
       // a rejection or "Next closest" continues the current pool.
       if (bodyFlag(body.fresh) && !demo.recommendationAccepted) {
+        demo.autoFallback = null;
         demo.selectedMerchantId = null; demo.selectedMerchantReason = null; demo.selectedMerchantRelevance = null;
         demo.nearbyMerchants = []; demo.searchState = null; demo.nearbySource = null;
         resetMatchContinuation(demo);
@@ -3289,6 +3346,26 @@ app.post('/smart-match/result', async function(req, res) {
             }
           }
         }
+        // Automatic, clearly labelled fictional fallback. Real Google results always come first; this only runs
+        // when live discovery failed or has nothing left that qualifies. A closer-only dead end, an unknown-price
+        // blocker (one-tap opt-in) and a dietary gap among real results keep their own specific screens.
+        let fallbackTried = false;
+        if (!recommendation && live && search) {
+          const livePool = hydratePool(demo.nearbyMerchants, origin);
+          const closerOnly = !skipCloserFlag(demo) && Boolean(result.noCloserMatch);
+          const priceBlocked = !discoveryError && unknownPriceWouldAdd(matchProfile, livePool, demo) > 0;
+          const dietBlocked = !discoveryError && matchProfile.dietaryPreference !== 'none' && livePool.length > 0;
+          if (!closerOnly && !priceBlocked && !dietBlocked) {
+            fallbackTried = true;
+            logMatchDiagnostics(budget, 'live ' + (discoveryError ? 'discovery failed' : 'results exhausted') + ' - trying fictional demo fallback',
+              searchDiagnostics(demo, search, origin));
+            const fb = await tryAutoDemoFallback(demo, origin, matchProfile, discoveryError ?
+              describeDiscoveryFailure(search.state && search.state.lastError) :
+              'Google returned no places that qualify for this search within your distance and filters.');
+            if (fb) { result = fb; recommendation = fb.merchant; discoveryError = false; }
+          }
+        }
+        if (search) diagLine = searchDiagnostics(demo, search, origin);
         if (recommendation) {
           resetMatchContinuation(demo);
           demo.selectedMerchantId = recommendation.id;
@@ -3299,12 +3376,13 @@ app.post('/smart-match/result', async function(req, res) {
             bumpCampaignMetric(demo, recommendation.id, 'smartMatchShown');
           }
         } else if (discoveryError) {
-          logMatchDiagnostics(budget, 'discovery failed');
-          return renderMatchEmpty(demo, res, { discoveryError: true, offerDemo: true, locationNotice: usingDemoLocation,
+          logMatchDiagnostics(budget, 'discovery failed', searchDiagnostics(demo, search, origin));
+          return renderMatchEmpty(demo, res, { discoveryError: true, offerDemo: !fallbackTried, fallbackTried: fallbackTried, locationNotice: usingDemoLocation,
             failureReason: describeDiscoveryFailure(search && search.state && search.state.lastError) });
         } else {
           const lastFeedback = getLastFeedback(demo.recommendationFeedback);
           const state = search && search.state;
+          
           const skipCloser = Boolean(demo.matchContinuation && demo.matchContinuation.skipCloser);
           const searched = state ? Math.max.apply(null, state.rungsDone.concat([0])) : 0;
           const limitMetres = profileDistanceLimit(demo.profile);
@@ -3316,6 +3394,8 @@ app.post('/smart-match/result', async function(req, res) {
             unknownPriceExcluded: unknownPriceWouldAdd(matchProfile, hydratePool(demo.nearbyMerchants, origin), demo),
             budgetValue: budgetIsActive(matchProfile) ? matchProfile.budget : null,
             poolCount: demo.nearbyMerchants.length,
+            fallbackTried: fallbackTried,
+            canBroaden: isSpecificCraving(demo.profile.craving),
             foodSummary: describeFoodInput(demo.profile),
             // Accurate metadata, and never a claim of completeness: Google returns at most 20 places per request.
             searchNote: state && state.requestsUsed
@@ -3332,13 +3412,13 @@ app.post('/smart-match/result', async function(req, res) {
       if (!recommendation) {
         logMatchDiagnostics(budget, emptyState.noCloserMatch ? 'empty - no closer match' :
           emptyState.noDeclaredDietary ? 'empty - no merchant has listed this dietary option' :
-          'empty - no candidates in constraints');
-        return renderMatchEmpty(demo, res, Object.assign({ locationNotice: matchView(demo, null, extras).locationNotice, offerDemo: !demoMerchants,
+          'empty - no candidates in constraints', diagLine);
+        return renderMatchEmpty(demo, res, Object.assign({ locationNotice: matchView(demo, null, extras).locationNotice, offerDemo: !demoMerchants && !emptyState.fallbackTried,
           accuracyNote: matchView(demo, null, extras).accuracyNote }, emptyState));
       }
       // Display extras (photo) within the remaining budget.
       await settleResultExtras(recommendation);
-      logMatchDiagnostics(budget, 'selected ' + recommendation.id);
+      logMatchDiagnostics(budget, 'selected (' + (isLiveMerchant(recommendation) ? 'live' : 'demo') + ')', diagLine);
       res.render('smart-match-card', matchView(demo, recommendation, extras));
     });
   } catch (err) {
@@ -3489,6 +3569,18 @@ app.post('/recommendation/other-options', function(req, res) {
   demo.matchContinuation = { rejectedId: previous.rejectedId || null, attempted: false, skipCloser: true };
   demo.selectedMerchantId = null;
   demo.recommendationAccepted = false;
+  res.redirect('/home?matching=again');
+});
+// Explicit broader search for a specific dish: the dish is dropped, every other filter (diet, budget, unknown-price
+// opt-in, distance, rejections) is kept. The changed search signature starts a new discovery cycle.
+app.post('/recommendation/broaden', function(req, res) {
+  const demo = req.session.demo;
+  demo.profile.craving = '';
+  demo.autoFallback = null;
+  demo.selectedMerchantId = null;
+  demo.recommendationAccepted = false;
+  demo.nearbyMerchants = []; demo.searchState = null; demo.nearbySource = null;
+  resetMatchContinuation(demo);
   res.redirect('/home?matching=again');
 });
 app.post('/recommendation/next', restartMatch);

@@ -15,7 +15,7 @@
 <% } else if (discoveryError) { %>
 <h2>We couldn’t reach Google Places just now.</h2>
 <% if (failureReason) { %><p><%= failureReason %></p><% } %>
-<p>Nothing has been substituted. Try again, use the demo location, or choose the fictional demo merchants.</p>
+<p><%= typeof fallbackTried !== 'undefined' && fallbackTried ? 'Try again, or use the demo location.' : 'Nothing has been substituted. Try again, use the demo location, or choose the fictional demo merchants.' %></p>
 <button class="button" type="button" data-retry-search>Try again</button>
 <button class="text-button" type="button" data-use-demo-location>Use demo location</button>
 <% } else if (noCloserMatch) { %>
@@ -42,6 +42,8 @@
 <% if (locationNotice) { %><p>Using demo location</p><% } %>
 <p><%= foodSummary ? 'Try updating what you feel like eating, or widen your distance.' : 'Try widening your distance or changing a filter.' %></p>
 <% } %>
+<% if (typeof canBroaden !== 'undefined' && canBroaden && !clarification && !serverError && !providerUnavailable) { %><form method="POST" action="/recommendation/broaden"><p class="field-hint">Want more options? A broader search drops the dish and looks for any nearby food, keeping your other filters.</p><button class="button" type="submit">Search broader nearby food</button></form><% } %>
+<% if (typeof fallbackTried !== 'undefined' && fallbackTried) { %><p class="field-hint">The fictional demo merchants do not satisfy these requirements either. Loosen a filter below, or retry the live search.</p><% } %>
 <% if (offerDemo) { %><p class="field-hint">Want to see how Vouch works anyway? The demo merchants are fictional and are not real places near you.</p>
 <button class="text-button" type="button" data-use-demo-merchants>Use demo merchants (fictional)</button><% } %>
 <% if (accuracyNote) { %><p class="field-hint"><%= accuracyNote %></p><% } %>

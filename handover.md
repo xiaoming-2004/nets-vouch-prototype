@@ -1057,3 +1057,11 @@ sales lift or return-visit rates, durable storage, or multi-instance behaviour.
 - **Live cards:** no Vouch count (`demoVouches` is 0); label "Simulated prototype offer. Merchant participation has not been verified."
 - **Tests:** CLOSER 1-5 in `tests/live-discovery.test.js`.
 - **Open (Stage 3B):** photos and a Google-rendered map; a Maps Embed API iframe needs an API key.
+
+### Dish search, fallback and diagnostics
+- **Dish search:** `interpretSearchIntent` (one Groq call, reused while the signature is unchanged) -> `advanceDiscovery` Text Search on 1,000 / 3,000 / 10,000 m rungs; Nearby only for genuinely unrestricted requests. Card line comes from `matchView().searchLabel`.
+- **Automatic fallback:** `tryAutoDemoFallback` runs only after live failure or exhaustion, and not for a closer-only dead end, an unknown-price blocker or a dietary gap among real results. It evaluates the curated pool separately and adopts it only when one merchant satisfies diet, budget and rejections (`demo.autoFallback`). Continuation stays in that pool; a fresh *Find my match* or *Retry live search* tries Google again.
+- **Broaden:** `POST /recommendation/broaden` clears the dish only.
+- **Diagnostics (development logs):** `Search:` line (type, rungs, requests n/3, last provider status) and `Funnel:` counts (pool, closedOrUnavailable, rejectedOrShown, distance, budget, dietary, noCampaign, notAMeal, remaining). Logs carry no coordinates, typed text, query, merchant names, keys or response bodies.
+- **Not done:** Text Search pagination (`nextPageToken`) and a higher request cap; the cap stays at 3 until sanitised live diagnostics show it limits useful coverage.
+

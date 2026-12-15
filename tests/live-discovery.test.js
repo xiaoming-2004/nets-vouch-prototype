@@ -151,6 +151,10 @@ async function started(extraProfile) {
   return v;
 }
 
+// A S$1 budget that no fictional demo merchant can meet: exercises the recovery screens that appear when neither
+// the live pool nor the automatic fictional fallback can satisfy the requirements.
+const NO_FALLBACK = { budget: '1', includeUnknownPrice: 'on' };
+
 function cardId(html) { const m = html.match(/data-merchant-id="([^"]+)"/); return m ? m[1] : null; }
 function nearbyRadii(calls) { return calls.requests.filter(function(r) { return r.mode === 'nearby'; }).map(function(r) { return r.body.locationRestriction.circle.radius; }); }
 
@@ -176,7 +180,7 @@ test('LADDER 2: two qualifying candidates in the first rung means exactly one re
 test('LADDER 3: never more than three Google requests per search cycle, and no place beyond 10,000 m', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   const calls = installGoogle([place('only', 'Only One', 9000), place('beyond', 'Beyond', 10500)], { ignoreGeometry: true });
-  const v = await started();
+  const v = await started(NO_FALLBACK);
   const card = await v.result();
   assert.deepEqual(nearbyRadii(calls), [1000, 3000, 10000]);
   assert.equal(cardId(card.html), 'google-only');
@@ -580,7 +584,7 @@ test('LOCATION 2: the demo location is explicit, labelled and searched at the de
 test('LOCATION 3: a Google failure is an explicit error with retry - no curated merchant is substituted', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   installGoogle([place('a', 'A', 100)], { fail: true });
-  const card = await (await started()).result();
+  const card = await (await started(NO_FALLBACK)).result();
   assert.match(card.html, /couldn’t reach Google Places/);
   assert.match(card.html, /data-retry-search/);
   assert.match(card.html, /data-use-demo-location/);
@@ -823,7 +827,7 @@ test('SEPARATE 1: a nearby curated merchant cannot outrank or appear alongside l
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   // Felicia's Chicken Rice (fictional) is ~87 m from the demo origin; the real places are much farther.
   installGoogle([place('real-1', 'Real One', 1500), place('real-2', 'Real Two', 1800)]);
-  const v = await started();
+  const v = await started(NO_FALLBACK);
   const seen = [];
   let html = (await v.result({}, RP)).html;
   for (let i = 0; i < 3; i += 1) {
@@ -867,21 +871,21 @@ test('SEPARATE 4: a Google failure, a malformed reply and "no qualifying result"
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   for (const failure of [{ fail: true }, { malformed: true }, { places: [] }]) {
     installGoogle(failure.places || [place('a', 'A', 100)], failure.places ? {} : failure);
-    const card = await (await started()).result();
+    const card = await (await started(NO_FALLBACK)).result();
     assert.ok(!/data-merchant-id=/.test(card.html), JSON.stringify(failure));
-    assert.match(card.html, /data-use-demo-merchants/, 'the demo merchants are offered, not applied');
+    assert.match(card.html, /data-retry-search|do not satisfy these requirements either/, 'a recovery action, never curated data');
   }
 });
 
 test('SEPARATE 5: a partial Google failure keeps what was already found and never surfaces a 500', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   const calls = installGoogle([place('only', 'Only', 2000), place('later', 'Later', 2600)], { failAfter: 1 });
-  const v = await started();
+  const v = await started(NO_FALLBACK);
   const first = await v.result();            // rung 1000 returns nothing; rung 3000 is the failing 2nd request
   assert.equal(first.status, 200);
   assert.equal(calls.requests.length, 2);
   assert.ok(!/data-merchant-id="(?!google-)/.test(first.html));
-  assert.match(first.html, /data-use-demo-merchants/);
+  assert.match(first.html, /do not satisfy these requirements either|data-retry-search/);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -892,7 +896,7 @@ test('BUDGET 1: per cycle - at most 3 search requests, 1 Place Details per displ
   process.env.GROQ_API_KEY = 'g';
   const calls = installGoogle([place('ChIJplace0001', 'Cafe One', 2000), place('ChIJplace0002', 'Cafe Two', 2500), place('ChIJplace0003', 'Cafe Three', 9000)],
     { photos: true, groq: { searchQuery: 'cafe', cuisineTypes: [], dietary: null, venue: 'any', unrestricted: false } });
-  const v = await started({ craving: 'cafe' });
+  const v = await started({ craving: 'cafe', budget: '1', includeUnknownPrice: 'on' });
   const shown = [];
   let html = (await v.result()).html;
   for (let i = 0; i < 6; i += 1) {                 // keep pressing Next closest until nothing is left
@@ -1008,7 +1012,7 @@ test('DEADLINE 2: a hung Google request is aborted within the request deadline, 
     }
     return working(url, init);
   };
-  const v = await started();
+  const v = await started(NO_FALLBACK);
   const t0 = Date.now();
   const failed = await v.result();
   assert.ok(Date.now() - t0 < 5500, 'answered inside the 6 s overall deadline');
@@ -1265,7 +1269,7 @@ test('REASON 1: Google rejection, rate limit, bad request, timeout and malformed
         return String(url).indexOf('places:search') !== -1 ? { ok: false, status: mode.status, json: async function() { return {}; } } : inner(url, init);
       };
     }
-    const card = await (await started()).result();
+    const card = await (await started(NO_FALLBACK)).result();
     assert.match(card.html, expected, JSON.stringify(mode));
     assert.match(card.html, /data-retry-search/, 'an action that restarts discovery');
     assert.ok(!/X-Goog|Authorization|k"|1\.4428123|103\.7854321/.test(card.html), 'no key, header or coordinate in the page');
@@ -1283,7 +1287,7 @@ test('REASON 2: a hung Google request says it did not answer in time', async fun
       init.signal.addEventListener('abort', function() { reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
     });
   };
-  const card = await (await started()).result();
+  const card = await (await started(NO_FALLBACK)).result();
   assert.match(card.html, /Google did not answer in time\./);
 });
 
@@ -1307,10 +1311,10 @@ test('REASON 3: a budget that excludes every unknown-price place stops after ONE
 test('REASON 4: a genuinely empty area is not blamed on the budget, and offers a retry and the demo choice', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   const calls = installGoogle([]);
-  const empty = await (await started({ budget: '10' })).result();
+  const empty = await (await started({ budget: '1', includeUnknownPrice: 'on' })).result();
   assert.ok(!/budget left no place/.test(empty.html));
   assert.match(empty.html, /No nearby places found within your filters\./, 'Anything never mentions a craving or mood');
-  assert.match(empty.html, /data-use-demo-merchants/);
+  assert.match(empty.html, /do not satisfy these requirements either/, 'the fictional fallback was tried and could not help');
   assert.equal(calls.requests.length, 3, 'nothing found, so the full 1,000 / 3,000 / 10,000 m ladder ran');
 });
 
@@ -1383,7 +1387,7 @@ test('CLOSER 3: "Too far" keeps the food and dietary filters (only declared, mat
 test('CLOSER 4: other rejection reasons use the remaining pool, then expand toward the limit within the 3-request budget', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   const calls = installGoogle([place('p1', 'P1', 100), place('p2', 'P2', 300), place('p3', 'P3', 2000), place('p4', 'P4', 5000)]);
-  const v = await started();
+  const v = await started(NO_FALLBACK);
   const seen = [];
   let html = (await v.result()).html;
   for (const reason of ['not-in-mood', 'too-expensive', 'ate-recently', 'not-in-mood']) {
@@ -1408,11 +1412,167 @@ test('CLOSER 4: other rejection reasons use the remaining pool, then expand towa
 test('CLOSER 5: with a craving the empty copy names it; the demo pool stays a separate explicit choice', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   installGoogle([place('only', 'Only Ramen', 300)]);
-  const v = await started({ craving: 'ramen' });
+  const v = await started({ craving: 'ramen', budget: '1', includeUnknownPrice: 'on' });
   assert.equal(cardId((await v.result()).html), 'google-only');
   await rejectAs(v, 'google-only', 'not-in-mood');
   const done = await v.result({ fresh: false });
   assert.match(done.html, /We couldn’t find another nearby match for “ramen”\./);
   assert.match(done.html, /not proof that nothing else is nearby/);
-  assert.match(done.html, /data-use-demo-merchants/);
+  assert.match(done.html, /do not satisfy these requirements either/);
+  assert.match(done.html, /Search broader nearby food/, 'an explicit broader-search action is offered for a specific dish');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Dish-based discovery, automatic fictional fallback, broader search and sanitised diagnostics
+// ---------------------------------------------------------------------------------------------
+const DISH_INTENT = { searchQuery: 'char siew rice', cuisineTypes: [], dietary: null, venue: 'any', unrestricted: false };
+
+test('DISH 1: a typed dish makes one interpretation call and a Text Search only - no generic Nearby results are merged in', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  process.env.GROQ_API_KEY = 'g';
+  const calls = installGoogle([place('rd', 'Roasted Delights', 300), place('other', 'Unrelated Name', 500)], { groq: DISH_INTENT });
+  const v = await started({ craving: 'char siew rice' });
+  const card = await v.result();
+  assert.equal(calls.groq.length, 1);
+  assert.ok(calls.requests.length >= 1 && calls.requests.every(function(r) { return r.mode === 'text'; }), 'dish search never uses Nearby');
+  assert.equal(calls.requests[0].body.textQuery, 'char siew rice', 'the specific dish is preserved');
+  assert.equal(cardId(card.html), 'google-rd', 'a generic business name survives a relevant Google dish search');
+  assert.match(card.html, /Closest matching result found/);
+  assert.match(card.html, /Found for your “char siew rice” search/);
+  assert.match(card.html, /menu availability unconfirmed/);
+  assert.ok(!/serves char siew|menu confirmed/i.test(card.html), 'no dish is invented');
+});
+
+test('DISH 2: paraphrases reach the same merchant when Google returns it, with the interpreted query sent to Google', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  process.env.GROQ_API_KEY = 'g';
+  for (const [typed, query] of [['chicken rice', 'chicken rice'], ['roasted pork rice', 'roasted pork rice'], ['pasta', 'pasta']]) {
+    const calls = installGoogle([place('rd', 'Roasted Delights', 300)],
+      { groq: { searchQuery: query, cuisineTypes: [], dietary: null, venue: 'any', unrestricted: false } });
+    const card = await (await started({ craving: typed })).result();
+    assert.ok(calls.requests[0], typed + ' made no Google request: ' + String(card.html).replace(/\s+/g,' ').slice(0,400));
+    assert.equal(calls.requests[0].body.textQuery, query);
+    assert.equal(cardId(card.html), 'google-rd', typed);
+    assert.match(card.html, new RegExp('Found for your “' + typed + '” search'));
+  }
+});
+
+test('DISH 3: Anything works without any model call and says what it found', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  process.env.GROQ_API_KEY = 'g';
+  const calls = installGoogle([place('a', 'A', 200)]);
+  const card = await (await started()).result();
+  assert.equal(calls.groq.length, 0);
+  assert.match(card.html, /Closest matching result found/);
+  assert.match(card.html, /Found for your nearby food search/);
+});
+
+test('DISH 4: if the model is unavailable the dish and a dietary requirement are still preserved', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  process.env.GROQ_API_KEY = 'g';
+  const calls = installGoogle([place('a', 'A', 200)], { groq: 'fail' });
+  await (await started({ craving: 'halal char siew rice' })).result();
+  assert.match(calls.requests[0].body.textQuery, /char siew rice/);
+  assert.ok(!/halal/.test(calls.requests[0].body.textQuery), 'the diet is enforced from declarations, not a search word');
+});
+
+test('FALLBACK 1: a Google failure falls back to a clearly labelled fictional merchant that respects the budget, with Retry live search', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  installGoogle([place('a', 'A', 100)], { fail: true });
+  const v = await started({ budget: '5' });
+  const card = await v.result();
+  assert.equal(cardId(card.html), 'felicia-chicken-rice', 'the only fictional merchant within S$5');
+  assert.match(card.html, /Demo merchant — live nearby results are unavailable/);
+  assert.match(card.html, /Google returned an error \(HTTP 500\)\./);
+  assert.match(card.html, />Retry live search</);
+  assert.ok(!/places? near you|nearby to your/i.test(card.html.replace(/not a real place near you/g, '')));
+  const demo = await v.demo();
+  assert.ok(demo.nearbyMerchants.every(function(m) { return m.source !== 'GOOGLE'; }), 'the live and fictional pools never mix');
+  // Continuation stays in the fictional pool until the user starts a deliberate new search.
+  await rejectAs(v, 'felicia-chicken-rice', 'not-in-mood');
+  const next = await v.result({ fresh: false });
+  assert.ok(!/data-merchant-id="google-/.test(next.html));
+});
+
+test('FALLBACK 2: Retry live search tries Google again and drops the fictional pool when it recovers', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  const places = [place('a', 'A', 100)];
+  installGoogle(places, { fail: true });
+  const v = await started();
+  assert.equal(cardId((await v.result()).html), 'felicia-chicken-rice');
+  installGoogle(places);
+  const retry = await v.result({ fresh: true });
+  assert.equal(cardId(retry.html), 'google-a');
+  assert.ok(!/Demo merchant/.test(retry.html));
+  assert.equal((await v.demo()).autoFallback, null);
+});
+
+test('FALLBACK 3: a budget no fictional merchant meets gives a specific blocker and an action, not a fictional place', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  installGoogle([place('a', 'A', 100)], { fail: true });
+  const card = await (await started({ budget: '1' })).result();
+  assert.ok(!/data-merchant-id=/.test(card.html));
+  assert.match(card.html, /data-retry-search/);
+  assert.match(card.html, /do not satisfy these requirements either/);
+});
+
+test('FALLBACK 4: an unknown-price blocker keeps its one-tap opt-in instead of switching to fictional merchants', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  const calls = installGoogle([place('a', 'A', 100), place('b', 'B', 200)]);
+  const v = await started({ budget: '10' });
+  const blocked = await v.result();
+  assert.match(blocked.html, /Include places with unknown prices/);
+  assert.ok(!/Demo merchant/.test(blocked.html));
+  const before = calls.requests.length;
+  await v.request('/profile/include-unknown-price', {});
+  const shown = await v.result({ fresh: false });
+  assert.equal(cardId(shown.html), 'google-a');
+  assert.equal(calls.requests.length, before, 'the opt-in reuses the pool: no repeated discovery');
+});
+
+test('BROADEN 1: a specific dish that is exhausted offers a broader search that keeps diet, budget and the opt-in', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  process.env.GROQ_API_KEY = 'g';
+  installGoogle([place('rd', 'Roasted Delights', 300)], { groq: DISH_INTENT });
+  const v = await started({ craving: 'char siew rice', budget: '1', includeUnknownPrice: 'on' });
+  assert.equal(cardId((await v.result()).html), 'google-rd');
+  await rejectAs(v, 'google-rd', 'not-in-mood');
+  const done = await v.result({ fresh: false });
+  assert.match(done.html, /Search broader nearby food/);
+  assert.equal((await v.request('/recommendation/broaden', {})).location, '/home?matching=again');
+  const profile = (await v.demo()).profile;
+  assert.equal(profile.craving, '');
+  assert.equal(profile.budget, 1);
+  assert.equal(profile.includeUnknownPrice, true);
+});
+
+test('DIAG 1: development diagnostics carry counts only - no coordinates, typed text, query, key or response body', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'secret-key-123';
+  process.env.GROQ_API_KEY = 'g';
+  const lines = [];
+  const realInfo = console.info;
+  console.info = function(message) { lines.push(String(message)); };
+  try {
+    installGoogle([place('rd', 'Roasted Delights', 300), place('far', 'Far One', 900)], { groq: DISH_INTENT });
+    const v = await started({ craving: 'char siew rice' });
+    await v.result();
+    await rejectAs(v, 'google-rd', 'not-in-mood');
+    await v.result({ fresh: false });
+  } finally { console.info = realInfo; }
+  const log = lines.join('\n');
+  assert.match(log, /Funnel: pool \d+, closedOrUnavailable \d+, rejectedOrShown \d+, distance \d+, budget \d+, dietary \d+/);
+  assert.match(log, /remaining \d+/);
+  assert.match(log, /requests \d\/3/);
+  assert.ok(!/char siew/i.test(log), 'raw user text and the interpreted query stay out of logs');
+  assert.ok(!/secret-key-123|1\.4428|103\.785/.test(log), 'no key and no coordinates');
+  assert.ok(!/Roasted Delights|Far One/.test(log), 'no provider response content');
+});
+
+test('DISH 5: pork and beef are dishes unless the user excludes them, which cannot be checked and asks for clarification', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'k';
+  const calls = installGoogle([place('a', 'A', 200)]);
+  assert.equal(cardId((await (await started({ craving: 'beef noodles' })).result()).html), 'google-a');
+  assert.match(calls.requests[0].body.textQuery, /beef noodles/);
+  const excluded = await (await started({ craving: 'noodles no pork' })).result();
+  assert.match(excluded.html, /Let’s clarify your request/);
 });
