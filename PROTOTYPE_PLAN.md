@@ -159,7 +159,7 @@ Stack: Node.js, Express.js, EJS, `express-session`, CommonJS, HTML, CSS, and Van
 - Shared Vouch offer links connecting sender and recipient sessions.
 - Referral cooldowns for a sender/recipient/merchant trio.
 - The cross-session merchant payment feed, including the labelled illustrative seed rows.
-- Provider discovery, search-intent and dietary-research caches, and the discovered-merchant registry.
+- Provider discovery and search-intent caches, and the discovered-merchant registry.
 
 All of this is lost on restart and is **not** shared across server instances.
 

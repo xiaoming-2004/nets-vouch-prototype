@@ -22,7 +22,7 @@ const MINIMUM_ELIGIBLE_PAYMENT = 1.00;
 // Smart Match time policy (all configurable). ONE overall deadline covers discovery, dietary research
 // and ranking for each /smart-match/result request; every provider call is sized from the time left
 // and cancelled at the deadline. Fallback policy when time runs short: Places -> next provider / demo;
-// craving intent -> raw inputs; AI ranking -> OpenAI with the remaining time -> supplied-fact matches only.
+// craving intent -> raw inputs; AI ranking -> Groq with the remaining time -> supplied-fact matches only.
 function envMs(name, fallback) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? value : fallback;
@@ -30,15 +30,11 @@ function envMs(name, fallback) {
 // No dietary restriction: discovery + ranking only (typical warm run ~1-2 s).
 const SMART_MATCH_DEADLINE_MS = envMs('SMART_MATCH_DEADLINE_MS', 6000);
 const PLACES_REQUEST_TIMEOUT_MS = envMs('PLACES_REQUEST_TIMEOUT_MS', 3000);
-// One shared budget for final ranking: Groq first, OpenAI only with the time that is left, then rules.
+// One shared budget for final ranking: Groq, then deterministic rules.
 const AI_RANKING_TIMEOUT_MS = envMs('SMART_MATCH_RANKING_MS', 2500);
 const AI_RANKING_MIN_ATTEMPT_MS = 300;
 // Minimum time a provider call needs to be worth starting.
 const MIN_CALL_MS = 250;
-// Foursquare's practical maximum results-per-request for Place Search.
-const FOURSQUARE_RESULT_LIMIT = 50;
-// Foursquare's dated Places API version header, matched to the manually-verified request.
-const FOURSQUARE_API_VERSION = '2025-06-17';
 // Google Places API (New). Minimal field mask: identity, name, types, address and location only -
 // no ratings, reviews, photos, hours or price, so billing stays predictable.
 const GOOGLE_NEARBY_SEARCH_URL = 'https://places.googleapis.com/v1/places:searchNearby';
@@ -275,7 +271,7 @@ const knownSpecificCategories = ['chicken-rice', 'noodles', 'healthy-food', 'ind
 // steer WHICH places are searched for - never what a merchant is claimed to serve.
 const MOOD_SEARCH_TERMS = { rice: 'rice', noodles: 'noodles', pasta: 'pasta', soup: 'soup', bread: 'bread' };
 
-// Cravings that mean "no real preference" - these drive Foursquare's broad query=food search
+// Cravings that mean "no real preference" - these drive the broad nearby food search
 // and never produce a craving match/non-match (Issue 1).
 const genericCravingPhrases = ['', 'anything', 'any', 'no preference', 'nothing particular', 'whatever', 'surprise me'];
 
@@ -320,7 +316,8 @@ function merchantMentionsCraving(merchant, craving) {
   return textHasTerm(text, normaliseCravingQuery(craving));
 }
 
-// Conservative, explicit Foursquare category-name -> factual cuisine tag mapping. Only obvious
+// LEGACY-COMPATIBLE (Foursquare is no longer queried; Google types reuse this map, and saved
+// Foursquare-sourced merchants keep their tags). Conservative category-name -> factual cuisine tag mapping. Only obvious
 // factual categories are mapped; a generic "Restaurant" is deliberately left unmapped so it
 // stays UNKNOWN rather than being guessed. Never infer dietary facts (halal/vegetarian/vegan)
 // from a category name - those come only from parseCateringFacts-style explicit data.
@@ -1120,47 +1117,6 @@ function calculateDistanceMetres(latitude, longitude, origin) {
   return Math.round(distanceKm * 1000);
 }
 
-// Factual Foursquare category names that clearly indicate a non-food place. Used only to
-// exclude obvious non-food results that the `query=food` search term can still surface -
-// never used to guess a merchant's cuisine.
-const nonFoodCategoryKeywords = ['salon', 'spa', 'gym', 'fitness', 'hotel', 'bank', 'atm',
-  'pharmacy', 'hospital', 'clinic', 'school', 'office', 'retail', 'clothing', 'electronics',
-  'hardware', 'laundry', 'parking', 'gas station', 'bus stop', 'metro station', 'park',
-  'playground', 'residence', 'apartment', 'real estate', 'insurance', 'lawyer', 'dentist'];
-const foodCategoryKeywords = ['restaurant', 'café', 'cafe', 'coffee', 'bakery', 'dessert',
-  'food', 'snack', 'diner', 'tea', 'noodle', 'bistro', 'eatery', 'grill', 'kitchen', 'hawker',
-  'pizzeria', 'buffet', 'deli', 'sandwich', 'burger', 'sushi', 'ramen', 'dim sum', 'bbq',
-  'steakhouse', 'bar', 'pub', 'brewery'];
-
-// Category names are the only factual signal used - an unrecognised category is kept, not
-// excluded, so a real merchant is never dropped just because our keyword list is incomplete.
-function isFoursquareFoodCategory(categories) {
-  if (!Array.isArray(categories) || categories.length === 0) return true;
-  const names = categories.map(function(c) {
-    return c && typeof c.name === 'string' ? c.name.toLowerCase() : '';
-  });
-  if (names.some(function(n) { return foodCategoryKeywords.some(function(k) { return n.indexOf(k) !== -1; }); })) {
-    return true;
-  }
-  if (names.some(function(n) { return nonFoodCategoryKeywords.some(function(k) { return n.indexOf(k) !== -1; }); })) {
-    return false;
-  }
-  return true;
-}
-
-// Explicit container/venue categories (Part G). Deliberately does NOT include "coffee shop" or
-// "café" - a coffee-shop venue is only ever treated as a container via the factual parent
-// relationship below (Part H), never guessed from its category name alone.
-const containerCategoryKeywords = ['food court', 'hawker centre', 'hawker center', 'shopping mall', 'market'];
-
-function isContainerCategory(categories) {
-  if (!Array.isArray(categories)) return false;
-  return categories.some(function(c) {
-    const name = c && typeof c.name === 'string' ? c.name.toLowerCase() : '';
-    return containerCategoryKeywords.some(function(k) { return name.indexOf(k) !== -1; });
-  });
-}
-
 // Obvious Singapore container venue names, matched only as whole words/phrases so a brand such
 // as "The Coffee Bean & Tea Leaf" is never caught just for containing "Coffee". A "Coffee Shop"
 // CATEGORY alone is deliberately not enough - many standalone cafés carry it.
@@ -1172,115 +1128,6 @@ const containerNamePattern = /\b(food court|foodcourt|food centre|food center|fo
 
 function isContainerName(name) {
   return typeof name === 'string' && containerNamePattern.test(name);
-}
-
-// Part F: a place is acting as a container/parent venue when some OTHER returned place names
-// it as `related_places.parent`. Computed over the full raw response, since even a place that
-// itself fails the food-category check still proves its parent is a container.
-function identifyContainerPlaceIds(results) {
-  const ids = new Set();
-  if (!Array.isArray(results)) return ids;
-  results.forEach(function(place) {
-    const parentId = place && place.related_places && place.related_places.parent &&
-      place.related_places.parent.fsq_place_id;
-    if (typeof parentId === 'string' && parentId.trim()) ids.add(parentId);
-  });
-  return ids;
-}
-
-// Normalises a Foursquare Places Search response into Smart Match candidates. Foursquare is
-// the sole broad discovery provider (Sprint 1.8/1.9) - individual merchants/stalls survive,
-// but a place acting as the factual parent of other returned merchants (Part F) or carrying an
-// explicit container category (Part G) is excluded so Smart Match never recommends the
-// building/venue itself when real merchants inside it are available (Part I: a standalone
-// restaurant/café with no parent is unaffected and remains fully eligible).
-function parseFoursquareNearbyPlaces(results, origin) {
-  const merchants = [];
-  if (!Array.isArray(results)) return merchants;
-
-  const containerIds = identifyContainerPlaceIds(results);
-  const placeNames = new Map();
-  results.forEach(function(place) {
-    if (place && typeof place.fsq_place_id === 'string' && typeof place.name === 'string' && place.name.trim()) {
-      placeNames.set(place.fsq_place_id, place.name.trim());
-    }
-  });
-  const suppressed = [];
-
-  for (let i = 0; i < results.length; i++) {
-    const place = results[i];
-    if (!place || typeof place.fsq_place_id !== 'string' || !place.fsq_place_id.trim() ||
-        typeof place.name !== 'string' || !place.name.trim()) continue;
-    if (!isFoursquareFoodCategory(place.categories)) continue;
-    if (containerIds.has(place.fsq_place_id)) {
-      suppressed.push({ name: place.name.trim(), reason: 'parent of another returned merchant' });
-      continue;
-    }
-    if (isContainerCategory(place.categories)) {
-      suppressed.push({ name: place.name.trim(), reason: 'container category' });
-      continue;
-    }
-    if (isContainerName(place.name)) {
-      suppressed.push({ name: place.name.trim(), reason: 'container name' });
-      continue;
-    }
-    const geocodeMain = place.geocodes && place.geocodes.main ? place.geocodes.main : {};
-    const latitude = Number.isFinite(place.latitude) ? place.latitude : Number(geocodeMain.latitude);
-    const longitude = Number.isFinite(place.longitude) ? place.longitude : Number(geocodeMain.longitude);
-    if (!validCoordinates(latitude, longitude)) continue;
-    const name = place.name.trim();
-    const distanceMetres = Number.isFinite(place.distance) && place.distance >= 0
-      ? Math.round(place.distance) : calculateDistanceMetres(latitude, longitude, origin);
-    const merchantId = 'foursquare-' + place.fsq_place_id;
-    const parent = place.related_places && place.related_places.parent;
-    // Parent name comes from the child's own related_places, or else from the factual parent
-    // place returned elsewhere in the same (combined) discovery results - never guessed.
-    const parentVenueName = parent && typeof parent.name === 'string' && parent.name.trim() ?
-      parent.name.trim() : (parent && placeNames.get(parent.fsq_place_id)) || null;
-    const address = place.location && typeof place.location.formatted_address === 'string' &&
-      place.location.formatted_address.trim() ? place.location.formatted_address.trim() : 'Address unavailable';
-    const categoryLabel = Array.isArray(place.categories) && place.categories[0] &&
-      typeof place.categories[0].name === 'string' ? place.categories[0].name : 'Food & drink';
-    merchants.push({
-      id: merchantId,
-      merchantId: merchantId,
-      externalPlaceId: place.fsq_place_id,
-      providerPlaceId: place.fsq_place_id,
-      merchantName: name,
-      name: name,
-      itemName: null,
-      price: null,
-      category: 'foursquare.place',
-      categoryLabel: categoryLabel,
-      website: null,
-      categoryNames: Array.isArray(place.categories) ? place.categories.map(function(c) {
-        return c && typeof c.name === 'string' ? c.name.trim() : '';
-      }).filter(Boolean) : [],
-      address: address,
-      // Dietary suitability is never read from Foursquare words - only from merchant research.
-      dietary: [],
-      cuisineTags: parseFoursquareCuisineTags(place.categories),
-      // Premium `price` is not requested - budget uses researched factual prices only.
-      priceLevel: null,
-      // Used only for the existing distance filter; the UI displays metres, never walking time.
-      distanceMinutes: Math.max(1, Math.round(distanceMetres / 80)),
-      distanceMetres: distanceMetres,
-      distanceLabel: distanceMetres < 1000 ? distanceMetres + ' m away' :
-        (distanceMetres / 1000).toFixed(1) + ' km away',
-      coordinates: { latitude: latitude, longitude: longitude },
-      source: 'FOURSQUARE', participationMode: 'DEMO_SIMULATED',
-      rating: null,
-      available: true,
-      parentVenueName: parentVenueName
-    });
-  }
-  if (suppressed.length) {
-    logDiscovery('Container venues suppressed: ' + suppressed.length + '\n' +
-      suppressed.map(function(s) { return '- ' + s.name + ' (' + s.reason + ')'; }).join('\n'));
-  }
-  // No early cap here - craving relevance and seen-history filtering need the full useful pool
-  // (Sprint 1.10: "Do not cap too early"). Capping only happens later, for the AI prompt itself.
-  return { merchants: merchants, containersRemoved: suppressed.length };
 }
 
 // Google types that mean the place itself IS a container venue. `coffee_shop` is deliberately
@@ -1312,7 +1159,7 @@ function humaniseGoogleType(type) {
   return type.split('_').map(function(word) { return word.charAt(0).toUpperCase() + word.slice(1); }).join(' ');
 }
 
-// Normalises Google Places (New) results into the same merchant shape as Foursquare. Distance is
+// Normalises Google Places (New) results into the app's merchant shape (saved Foursquare-sourced merchants share it). Distance is
 // calculated locally from the visitor's coordinates. Google has no parent-venue relationship, so
 // parentVenueName stays null rather than being guessed from the address. Types are discovery
 // hints only - dietary suitability still comes exclusively from merchant research.
@@ -1438,7 +1285,8 @@ function classifyGoogleMealEligibility(merchant) {
   return MEAL_ELIGIBILITY.UNCERTAIN;
 }
 
-// Foursquare category names: the first category is the place's primary identity. Letter lookarounds
+// LEGACY: meal eligibility for saved Foursquare-sourced merchants (source 'FOURSQUARE'); no new ones
+// are created. Foursquare category names: the first category is the place's primary identity. Letter lookarounds
 // (not \b) so accented names such as "Café" match as whole words. These describe provider CATEGORY
 // names - never merchant names.
 const foursquareMealCategoryPattern = /(?<![a-zà-ÿ])(restaurant|joint|diner|steakhouse|eatery|bistro|grill|noodles?|ramen|sushi|pizzeria|pizza|burger|sandwich|bakery|bakeries|bagel|deli|buffet|cafeteria|canteen|hawker|food stall|food truck|soup|bbq|dim sum|breakfast spot|salad|poke|wings|dumplings?)(?![a-zà-ÿ])/i;
@@ -1539,30 +1387,6 @@ const DISCOVERY_CACHE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_CACHE_MAX_ENTRIES = 200;
 const discoveryCache = new Map();
 
-// Foursquare results are only valid for the radius they were searched with: a 400 m result set
-// cannot answer an 800 m request, because the merchants between 400 m and 800 m were never returned
-// by the provider and so can never appear, however the results are filtered afterwards.
-//
-// Key semantics: location bucket (roughly 110 m near Singapore) + the radius actually searched +
-// the query. The radius is quantised ONCE, upwards to the next DISCOVERY_RADIUS_STEP_METRES, and
-// the same quantised value is used both for the provider request and for the cache key. A cache hit
-// therefore always means "same place, same query, same radius actually searched", so a stored entry
-// can never under-cover a later, wider request. Quantising upwards (never downwards) lets nearby
-// walking limits share one entry instead of fragmenting the cache per metre, and never shrinks a
-// search; any extra far merchant a slightly wider search returns is removed for each visitor by
-// merchantMatchesProfile's exact distance check. Query stays in the key so craving-specific and
-// broad food searches never share provider results.
-const DISCOVERY_RADIUS_STEP_METRES = 250;
-function effectiveSearchRadiusMetres(radiusMetres) {
-  const requested = Number(radiusMetres) > 0 ? Number(radiusMetres) : demoLocation.searchRadiusMetres;
-  return Math.ceil(requested / DISCOVERY_RADIUS_STEP_METRES) * DISCOVERY_RADIUS_STEP_METRES;
-}
-function discoveryCacheKey(location, query, radiusMetres) {
-  const bucket = location.latitude.toFixed(3) + ',' + location.longitude.toFixed(3);
-  return bucket + '|' + effectiveSearchRadiusMetres(radiusMetres) + 'm|' +
-    query.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
 function clearDiscoveryCache() {
   discoveryCache.clear();
 }
@@ -1570,95 +1394,6 @@ function clearDiscoveryCache() {
 function removeExpiredDiscoveryEntries(now) {
   for (const [key, entry] of discoveryCache) {
     if (entry.expiresAt <= now) discoveryCache.delete(key);
-  }
-}
-
-function cachedFoursquareResults(entry, location) {
-  const results = structuredClone(entry.results);
-  if (entry.latitude !== location.latitude || entry.longitude !== location.longitude) {
-    // Provider distances belong to the first caller. Recalculate for this visitor
-    // without mutating the shared raw discovery or any other session's results.
-    results.forEach(function(place) {
-      const main = place.geocodes && place.geocodes.main ? place.geocodes.main : {};
-      const latitude = Number.isFinite(place.latitude) ? place.latitude : Number(main.latitude);
-      const longitude = Number.isFinite(place.longitude) ? place.longitude : Number(main.longitude);
-      if (validCoordinates(latitude, longitude)) {
-        place.distance = calculateDistanceMetres(latitude, longitude, location);
-      }
-    });
-  }
-  return results;
-}
-
-// One Foursquare Place Search call with a given query string. Returns raw/food-filtered/
-// container-removed counts alongside the merchants so callers can log and merge safely.
-async function fetchFoursquarePlaces(searchLocation, query, radiusMetres, options) {
-  const now = Date.now();
-  removeExpiredDiscoveryEntries(now);
-  const searchRadius = effectiveSearchRadiusMetres(radiusMetres);
-  const cacheKey = discoveryCacheKey(searchLocation, query, radiusMetres);
-  const cached = options && options.bypassCache ? null : discoveryCache.get(cacheKey);
-  if (cached) {
-    logDiscovery('FOURSQUARE CACHE HIT\nbucket: ' + cacheKey.split('|')[0] +
-      '\nradius: ' + searchRadius + 'm\nquery: ' + query +
-      '\nage: ' + Math.floor((now - cached.createdAt) / 1000) + 's');
-    const results = cachedFoursquareResults(cached, searchLocation);
-    const parsed = parseFoursquareNearbyPlaces(results, searchLocation);
-    return { ok: true, rawCount: results.length, results: results, merchants: parsed.merchants,
-      containersRemoved: parsed.containersRemoved, note: results.length === 0 ? 'empty response' : null };
-  }
-  logDiscovery('FOURSQUARE CACHE MISS\nbucket: ' + cacheKey.split('|')[0] +
-    '\nradius: ' + searchRadius + 'm\nquery: ' + query);
-  const timeoutMs = requestBudget.callTimeout(PLACES_REQUEST_TIMEOUT_MS);
-  if (timeoutMs < MIN_CALL_MS) {
-    requestBudget.markDeadlineHit('foursquare search skipped');
-    return { ok: false, rawCount: 0, merchants: [], containersRemoved: 0, note: 'deadline' };
-  }
-  const controller = new AbortController();
-  const timeout = setTimeout(function() { controller.abort(); }, timeoutMs);
-  const startedAt = Date.now();
-  let callOk = false;
-  try {
-   const url = new URL('https://places-api.foursquare.com/places/search');
-    url.searchParams.set('ll', searchLocation.latitude + ',' + searchLocation.longitude);
-    url.searchParams.set('radius', String(searchRadius));
-    url.searchParams.set('query', query);
-    url.searchParams.set('sort', 'DISTANCE');
-    url.searchParams.set('limit', String(FOURSQUARE_RESULT_LIMIT));
-    url.searchParams.set('categories', '13000'); // Force Dining and Drinking category
-    url.searchParams.set('exclude_categories', '13035,13054'); // Exclude Coffee Shops & Food Courts
-    url.searchParams.set('fields', 'fsq_place_id,name,geocodes,location,categories,distance,related_places');
-    const response = await fetch(url, {
-      signal: requestBudget.withBudgetSignal(controller.signal),
-      headers: {
-        'Authorization': 'Bearer ' + process.env.FOURSQUARE_API_KEY,
-        'X-Places-Api-Version': FOURSQUARE_API_VERSION,
-        'Accept': 'application/json'
-      }
-    });
-    if (!response.ok) return { ok: false, rawCount: 0, merchants: [], containersRemoved: 0, note: 'HTTP ' + response.status };
-    const data = await response.json();
-    if (!data || !Array.isArray(data.results)) {
-      return { ok: false, rawCount: 0, merchants: [], containersRemoved: 0, note: 'malformed response' };
-    }
-    const parsed = parseFoursquareNearbyPlaces(data.results, searchLocation);
-    removeExpiredDiscoveryEntries(Date.now());
-    if (discoveryCache.size >= DISCOVERY_CACHE_MAX_ENTRIES) {
-      discoveryCache.delete(discoveryCache.keys().next().value);
-    }
-    const createdAt = Date.now();
-    discoveryCache.set(cacheKey, { createdAt: createdAt, expiresAt: createdAt + DISCOVERY_CACHE_TTL_MS,
-      latitude: searchLocation.latitude, longitude: searchLocation.longitude,
-      radiusMetres: searchRadius, results: structuredClone(data.results) });
-    callOk = true;
-    return { ok: true, rawCount: data.results.length, results: data.results, merchants: parsed.merchants,
-      containersRemoved: parsed.containersRemoved, note: data.results.length === 0 ? 'empty response' : null };
-  } catch (error) {
-    return { ok: false, rawCount: 0, merchants: [], containersRemoved: 0,
-      note: controller.signal.aborted || (error && error.name === 'AbortError') ? 'timeout' : error.message };
-  } finally {
-    clearTimeout(timeout);
-    requestBudget.recordProviderCall('foursquare', startedAt, callOk);
   }
 }
 
@@ -1758,7 +1493,7 @@ function dietarySearchQuery(restriction, craving) {
 
 // ---------------------------------------------------------------------------
 // "Mood today" discovery (retrieval only). The selected staple becomes ONE food search term for
-// Google Text Search / Foursquare Place Search, inside the existing per-provider call budget.
+// Google Text Search, inside the existing per-provider call budget.
 // It never proves what a merchant serves and never proves dietary suitability - exactly like the
 // dietary retrieval terms above.
 // ---------------------------------------------------------------------------
@@ -1949,7 +1684,7 @@ async function discoverWithGoogle(searchLocation, craving, maxMetres, restrictio
   // Usable = a MEAL merchant within the walking limit, or an UNCERTAIN one that eligibility could still
   // use (returned by the craving search itself, or any in no-craving mode where it is the small-pool
   // backstop). A Text Search full of cafés therefore still triggers the one broad Nearby fallback, and
-  // zero usable still falls back to Foursquare rather than to the curated demo merchants.
+  // zero usable falls back to the curated demo merchants.
   const specificCraving = isSpecificCraving(craving);
   // With no typed craving the dietary and mood terms compose into ONE query ("halal rice"); with a
   // craving the dietary query keeps the second call, because dietary safety and the user's own
@@ -2127,123 +1862,8 @@ async function discoverWithGoogle(searchLocation, craving, maxMetres, restrictio
   return pool;
 }
 
-// Foursquare discovery (fallback provider, or primary when PLACES_PROVIDER=foursquare). A specific
-// craving drives the query itself, with at most one broader query=food fallback if that produces
-// too few candidates. Returns null when Foursquare cannot supply any usable merchant.
-async function discoverWithFoursquare(searchLocation, craving, restriction, maxMetres, mood) {
-  if (!process.env.FOURSQUARE_API_KEY) {
-    logDiscovery('Foursquare unavailable: key missing');
-    return null;
-  }
-  const specificCraving = isSpecificCraving(craving);
-  // Same retrieval policy as Google, max 2 Foursquare calls: raw craving first (always kept); with
-  // an active restriction the second query is the dietary one ("<diet> <craving>" / "<diet> food")
-  // instead of the broad "food" fallback.
-  // Mood follows the same policy as Google: composed into the dietary query when there is no typed
-  // craving, otherwise the one extra targeted query, and dropped (ranking only) when a craving and a
-  // dietary restriction have already claimed both calls.
-  const dietaryQuery = dietaryMoodSearchQuery(restriction, craving, mood);
-  const moodQuery = dietaryQuery ? null : moodSearchQuery(mood, craving);
-  const combinedIntent = specificCraving && isActiveMood(mood) ? await getCravingSearchIntent(craving, mood) : null;
-  const primaryQuery = specificCraving ? (combinedIntent ? combinedIntent.searchQuery : normaliseCravingQuery(craving)) : (dietaryQuery || moodQuery || 'food');
-  const primary = await fetchFoursquarePlaces(searchLocation, primaryQuery, maxMetres);
-  if (!primary.ok) {
-    logDiscovery('Foursquare unavailable: ' + primary.note);
-    return null;
-  }
-
-  let apiMerchants = dedupeMerchantPool(primary.merchants);
-  let containersRemoved = primary.containersRemoved;
-  const moodComposedIntoDietary = dietarySearchIncludesMood(restriction, craving, mood);
-  const placeIds = function(results) {
-    return new Set(results.map(function(place) { return place && place.fsq_place_id; }));
-  };
-  // Extra queries, in priority order and still bounded: the craving's dietary/mood companion or the
-  // broad "food" fallback, plus - with an active restriction - ONE general "food" pool, because most
-  // certified or Muslim-owned outlets are not labelled by the provider either. Max 3 calls, and only
-  // the dietary path ever reaches 3.
-  const extraQueries = [];
-  if (specificCraving && dietaryQuery) extraQueries.push(dietaryQuery);
-  else if (specificCraving && moodQuery) extraQueries.push(moodQuery);
-  else if (!dietaryQuery && primaryQuery !== 'food' && apiMerchants.length < MIN_CRAVING_POOL_SIZE) extraQueries.push('food');
-  // Two Foursquare calls at most: the general "food" pool is only added when the second call is still
-  // free (no craving + dietary pair already using it).
-  if (isActiveRestriction(restriction) && primaryQuery !== 'food' && !extraQueries.length) {
-    extraQueries.push('food');
-  }
-  let dietaryResultIds = primaryQuery === dietaryQuery ? placeIds(primary.results) : new Set();
-  let moodResultIds = (moodQuery && primaryQuery === moodQuery) ||
-    (moodComposedIntoDietary && primaryQuery === dietaryQuery) ? placeIds(primary.results) : new Set();
-  let generalResultIds = primaryQuery === 'food' ? placeIds(primary.results) : new Set();
-  const retrievalBatches = [{ query: primaryQuery, ids: placeIds(primary.results),
-    kind: specificCraving ? (combinedIntent ? 'combined' : 'craving') :
-      (moodQuery || moodComposedIntoDietary ? 'mood' : primaryQuery === 'food' ? 'nearby' : 'dietary') }];
-  const extraNotes = [];
-  let rawResults = primary.results;
-  for (const query of extraQueries) {
-    const extra = await fetchFoursquarePlaces(searchLocation, query, maxMetres);
-    extraNotes.push('"' + query + '" (' + (extra.ok ? extra.rawCount + ' raw' : 'failed: ' + extra.note) + ')');
-    if (!extra.ok) continue;
-    retrievalBatches.push({ query: query, ids: placeIds(extra.results),
-      kind: query === 'food' ? 'nearby' : query === moodQuery ? 'mood' : specificCraving ? 'craving' : 'dietary' });
-    if (query === dietaryQuery) dietaryResultIds = placeIds(extra.results);
-    if (query === moodQuery) moodResultIds = placeIds(extra.results);
-    if (query === 'food') generalResultIds = placeIds(extra.results);
-    rawResults = rawResults.concat(extra.results);
-  }
-  if (rawResults !== primary.results) {
-    // Container suppression must see EVERY response: a parent returned by only one query is still a
-    // container if its child stall was returned by another. Merge the raw places (first occurrence
-    // wins) and parse once, rather than merging finalised pools.
-    const seenPlaceIds = new Set();
-    const combinedResults = rawResults.filter(function(place) {
-      const id = place && place.fsq_place_id;
-      if (typeof id !== 'string' || seenPlaceIds.has(id)) return false;
-      seenPlaceIds.add(id);
-      return true;
-    });
-    const combined = parseFoursquareNearbyPlaces(combinedResults, searchLocation);
-    containersRemoved = combined.containersRemoved;
-    apiMerchants = dedupeMerchantPool(combined.merchants);
-  }
-
-  logDiscovery('FOURSQUARE DISCOVERY\nQuery: ' + primaryQuery + '\nPrimary raw results: ' + primary.rawCount +
-    '\nExtra queries: ' + (extraNotes.length ? extraNotes.join(', ') : 'no') +
-    '\ncontainer venues removed: ' + containersRemoved +
-    '\nMerchant pool: ' + apiMerchants.length);
-  if (apiMerchants.length === 0) {
-    logDiscovery('Foursquare unavailable: zero usable food merchants');
-    return null;
-  }
-  if (specificCraving) {
-    // Places the craving query itself returned (retrieval relevance only, never menu proof).
-    const cravingIds = new Set(primary.results.map(function(place) { return place && place.fsq_place_id; }));
-    apiMerchants.forEach(function(m) {
-      if (cravingIds.has(m.providerPlaceId) || dietaryResultIds.has(m.providerPlaceId) ||
-          moodResultIds.has(m.providerPlaceId)) m.fromCravingSearch = true;
-    });
-  }
-  apiMerchants.forEach(function(m) { if (dietaryResultIds.has(m.providerPlaceId)) m.fromDietarySearch = true; });
-  // General nearby pool membership: retrieval breadth only, never dietary evidence.
-  apiMerchants.forEach(function(m) {
-    if (generalResultIds.has(m.providerPlaceId) && !m.fromDietarySearch && !m.fromCravingSearch) m.fromGeneralSearch = true;
-  });
-  // Retrieval relevance only - never evidence of a menu item or of dietary suitability.
-  retrievalBatches.forEach(function(batch) {
-    markSearchResults(apiMerchants.filter(function(m) { return batch.ids.has(m.providerPlaceId); }), batch.kind, batch.query);
-  });
-  return apiMerchants;
-}
-
-// PLACES_PROVIDER picks the primary provider (default google); the other provider is the
-// automatic fallback. A provider without a key is skipped, so neither key is required.
-function discoveryProviderOrder() {
-  const configured = String(process.env.PLACES_PROVIDER || '').trim().toLowerCase();
-  return configured === 'foursquare' ? ['foursquare', 'google'] : ['google', 'foursquare'];
-}
-
 // Smart Match merchant discovery: primary Places provider -> other Places provider -> curated demo
-// merchants. `source` is 'google', 'foursquare' or 'local-fallback'; `demoFallback` makes it
+// merchants. `source` is 'google' or 'local-fallback' (saved sessions may still hold 'foursquare'); `demoFallback` makes it
 // explicit when a real browser location only produced the fixed Woodlands demo merchants.
 // maxDistanceMinutes (the user's walking limit) sizes Google's search; the hard distance rule is
 // still applied later by getEligibleMerchants, never by the provider or the AI.
@@ -2254,21 +1874,18 @@ async function getNearbyMerchants(location, sessionLabel, craving, maxDistanceMi
   const usingDemoLocation = searchLocation === demoLocation;
   const maxMetres = Number.isFinite(maxDistanceMinutes) && maxDistanceMinutes > 0
     ? maxDistanceMinutes * WALKING_METRES_PER_MINUTE : null;
-  const providers = discoveryProviderOrder();
   logDiscovery('SMART MATCH LOCATION\nsession: ' + (sessionLabel || 'unknown') +
     '\nlatitude: ' + searchLocation.latitude + '\nlongitude: ' + searchLocation.longitude +
     '\nsource: ' + (usingDemoLocation ? 'demo fallback (no real browser coordinates)' : 'browser') +
     '\nCraving: ' + (isSpecificCraving(craving) ? normaliseCravingQuery(craving) : 'none') +
     '\nDietary retrieval: ' + (isActiveRestriction(dietaryPreference) ? dietaryPreference : 'none') +
     '\nMood retrieval: ' + (isActiveMood(mood) ? mood : 'none') +
-    '\nProvider order: ' + providers.join(' -> ') + ' -> demo');
-  for (let i = 0; i < providers.length; i++) {
-    const apiMerchants = providers[i] === 'google'
-      ? await discoverWithGoogle(searchLocation, craving, maxMetres, dietaryPreference, mood)
-      : await discoverWithFoursquare(searchLocation, craving, dietaryPreference, maxMetres, mood);
-    if (!apiMerchants) continue;
+    '\nProvider order: google -> demo');
+  {
+    const apiMerchants = await discoverWithGoogle(searchLocation, craving, maxMetres, dietaryPreference, mood);
+    if (apiMerchants) {
     apiMerchants.forEach(registerDemoMerchant);
-    logDiscovery('Smart Match merchant source: ' + providers[i].toUpperCase());
+    logDiscovery('Smart Match merchant source: GOOGLE');
     // Platform merchants that DECLARED the active restriction are merged in alongside the live
     // results: without this a merchant that declared Halal in its own settings could never reach
     // Smart Match, because live provider results otherwise replace the platform list entirely. Only
@@ -2283,8 +1900,9 @@ async function getNearbyMerchants(location, sessionLabel, craving, maxDistanceMi
     return {
       // ONLY use the real API merchants if they exist. Prevent fake Woodlands merchants from hijacking the AI.
       merchants: apiMerchants.length > 0 ? declared.concat(freshResults) : copyObjects(fallbackMerchants),
-      source: providers[i], demoFallback: usingDemoLocation && apiMerchants.length === 0
+      source: 'google', demoFallback: usingDemoLocation && apiMerchants.length === 0
     };
+    }
   }
   logDiscovery('Smart Match merchant source: DEMO' +
     (usingDemoLocation ? '' : ' (live discovery failed at the real browser location)'));
@@ -2345,24 +1963,19 @@ async function continuationFoodQuery(demo, originalQuery) {
 
 async function continueNearbySearch(demo) {
   const profile = demo.profile;
-  const available = discoveryProviderOrder().filter(function(provider) {
-    return Boolean(process.env[provider === 'google' ? 'GOOGLE_PLACES_API_KEY' : 'FOURSQUARE_API_KEY']);
-  });
-  if (!available.length) return false;
-  const alternate = available.find(function(provider) { return provider !== demo.nearbySource; });
-  const provider = alternate || available[0];
+  if (!process.env.GOOGLE_PLACES_API_KEY) return false;
+  const provider = 'google';
   const activeCraving = isSpecificCraving(profile.craving);
   const activeMood = isActiveMood(profile.moodCuisine);
   const kind = activeCraving && activeMood ? 'combined' : activeCraving ? 'craving' : activeMood ? 'mood' : 'nearby';
   const previous = demo.nearbyMerchants.flatMap(function(m) { return m.searchQueries || []; })
     .find(function(q) { return q.kind === kind; });
   let query = previous ? previous.query : [activeCraving ? profile.craving : '', activeMood ? profile.moodCuisine : ''].filter(Boolean).join(' ') || 'food';
-  if (!alternate) query = await continuationFoodQuery(demo, query);
+  // A rejection reuses Google and asks Groq (when configured) for one alternative phrasing.
+  query = await continuationFoodQuery(demo, query);
   const origin = demo.discoveryLocation || demoLocation;
   const maxMetres = profile.maxDistanceMinutes * WALKING_METRES_PER_MINUTE;
-  const result = provider === 'google'
-    ? await fetchGooglePlaces(kind === 'nearby' ? 'nearby' : 'text', origin, kind === 'nearby' ? maxMetres : query, { bypassCache: true })
-    : await fetchFoursquarePlaces(origin, kind === 'nearby' ? 'food' : query, maxMetres, { bypassCache: true });
+  const result = await fetchGooglePlaces(kind === 'nearby' ? 'nearby' : 'text', origin, kind === 'nearby' ? maxMetres : query, { bypassCache: true });
   const excluded = new Set(demo.rejectedMerchantIds.concat(demo.shownMerchantIds, demo.nearbyMerchants.map(function(m) { return m.id; })));
   const newMerchants = [];
   if (result.ok) markSearchResults(result.merchants, kind, kind === 'nearby' ? 'Nearby food (' + maxMetres + ' m radius)' : query)
@@ -2636,17 +2249,14 @@ function buildRankingMessages(profile, eligible, feedbackItems, demo) {
     'Output: {"merchantId":"<eligible ID or JSON null>","cravingFit":"high|medium|low|not_applicable","moodFit":"high|medium|low|not_applicable","overallFit":"high|medium|low","reason":"<short factual explanation>"}'  }];
 }
 
-// Final Smart Match ranking providers, in priority order. Both speak the OpenAI-compatible chat
-// completions API (see callResearchProvider). The next provider is tried only when the previous one
-// has no key, errors (HTTP failure, 429, timeout) or returns output that fails validation - never
-// with a retry of the same provider. Models are overridable without a code change.
+// Final Smart Match ranking provider: Groq, over its OpenAI-compatible chat completions endpoint
+// (see callResearchProvider). With no key, or on an HTTP failure, 429, timeout or output that fails
+// validation, Smart Match uses the deterministic rules - never a retry. Models are overridable
+// without a code change.
 const RANKING_PROVIDERS = [
   { id: 'groq', label: 'GROQ', keyEnv: 'GROQ_API_KEY', url: 'https://api.groq.com/openai/v1/chat/completions',
     model: function() { return process.env.GROQ_RANKING_MODEL || 'openai/gpt-oss-20b'; },
-    extra: { reasoning_effort: 'low', max_tokens: 600 } },
-  { id: 'openai', label: 'OPENAI', keyEnv: 'OPENAI_API_KEY', url: 'https://api.openai.com/v1/chat/completions',
-    model: function() { return process.env.OPENAI_RANKING_MODEL || 'gpt-4o-mini'; },
-    extra: { max_tokens: 256 } }
+    extra: { reasoning_effort: 'low', max_tokens: 600 } }
 ];
 
 function availableRankingProviders() {
@@ -2745,7 +2355,7 @@ function getTargetedFallback(candidates, profile, feedbackItems) {
   return { merchant: merchant, reason: reason };
 }
 
-// Groq primary -> OpenAI fallback over the SAME prompt and candidates. Ranking only reads the
+// Groq ranking over the prepared candidates. Ranking only reads the
 // already-prepared candidate data - no web search, discovery or research calls. Throws when no
 // provider yields a valid ranking so the caller uses the deterministic fallback.
 async function getAIRanking(profile, eligible, feedbackItems, demo) {
@@ -2761,7 +2371,7 @@ async function getAIRanking(profile, eligible, feedbackItems, demo) {
       break;
     }
     try {
-      const structured = provider.id === 'openai' || /^openai\/gpt-oss-/.test(provider.model());
+      const structured = /^openai\/gpt-oss-/.test(provider.model());
       const rankingProvider = structured ? Object.assign({}, provider, { extra: Object.assign({}, provider.extra,
         { response_format: rankingResponseFormat(profile, eligible) }) }) : provider;
       const content = await callResearchProvider(rankingProvider, messages, remaining);
@@ -2771,7 +2381,7 @@ async function getAIRanking(profile, eligible, feedbackItems, demo) {
       ranking.provider = provider.label;
       return ranking;
     } catch (error) {
-      logDiscovery((provider.id === 'groq' ? 'Groq' : 'OpenAI') + ' ranking failed: ' + error.message);
+      logDiscovery('Groq ranking failed: ' + error.message);
     }
   }
   throw new Error(providers.length ? 'no ranking provider returned a valid ranking' : 'no ranking provider key');
@@ -3513,37 +3123,10 @@ app.use(function(req, res, next) {
 
 // Home and persistent Smart Match
 app.get('/', function(req, res) { res.redirect('/welcome'); });
-// Health check endpoint — called by Vercel Cron (vercel.json) every 15 minutes.
-// Returns 200 with status JSON so ops can verify the app is alive and key services respond.
-app.get('/health', async function(req, res) {
-  const checks = {
-    app: 'ok',
-    foursquare: 'unknown',
-    openai: process.env.OPENAI_API_KEY ? 'configured' : 'missing',
-    foursquareKey: process.env.FOURSQUARE_API_KEY ? 'configured' : 'missing'
-  };
-  // Lightweight Foursquare ping — uses a known-good Singapore location.
-  if (process.env.FOURSQUARE_API_KEY) {
-    try {
-      const pingUrl = new URL('https://places-api.foursquare.com/places/search');
-      pingUrl.searchParams.set('ll', '1.3521,103.8198');
-      pingUrl.searchParams.set('radius', '100');
-      pingUrl.searchParams.set('limit', '1');
-      pingUrl.searchParams.set('fields', 'fsq_place_id');
-      const ctrl = new AbortController();
-      const t = setTimeout(function() { ctrl.abort(); }, 4000);
-      const r = await fetch(pingUrl, {
-        signal: ctrl.signal,
-        headers: { 'Authorization': 'Bearer ' + process.env.FOURSQUARE_API_KEY,
-          'X-Places-Api-Version': FOURSQUARE_API_VERSION }
-      });
-      clearTimeout(t);
-      checks.foursquare = r.ok ? 'ok' : 'error_' + r.status;
-    } catch (e) { checks.foursquare = 'timeout_or_error'; }
-  }
-  const allOk = checks.app === 'ok' && checks.foursquare !== 'timeout_or_error' &&
-    !String(checks.foursquare).startsWith('error_4');
-  res.status(allOk ? 200 : 503).json({ status: allOk ? 'ok' : 'degraded', checks: checks, ts: new Date().toISOString() });
+// Basic health check: confirms the app is running. Makes no external provider requests.
+app.get('/health', function(req, res) {
+  // Basic liveness only: no provider requests and no configuration details.
+  res.json({ status: 'ok', ts: new Date().toISOString() });
 });
 
 app.get('/welcome', function(req, res) { res.render('welcome'); });
@@ -3877,6 +3460,7 @@ app.get('/scan', function(req, res) {
   const activeMerchantId = activeClaim && activeClaim.status === 'CLAIMED'
     ? activeClaim.merchantId
     : demo.recommendationAccepted && demo.selectedMerchantId ? demo.selectedMerchantId : null;
+  // 'foursquare' is kept so sessions saved before the provider was removed still resolve.
   const scanMerchants = demo.discoveryLocation && (demo.nearbySource === 'google' || demo.nearbySource === 'foursquare')
     ? demo.nearbyMerchants.slice() : fallbackMerchants.slice();
   const activeMerchant = findMerchantForDemo(demo, activeMerchantId);
@@ -4184,7 +3768,7 @@ app.post('/profile', function(req, res) {
   demo.selectedMerchantId = null;
   demo.recommendationAccepted = false;
   // Issue 3 (Edit filters): session-level shown/rejected history survives a filter/craving edit.
-  // A new Foursquare search may legitimately run below, but a merchant already shown must not
+  // A new Google search may legitimately run below, but a merchant already shown must not
   // reappear immediately just because the craving/mood/dietary filters changed.
   demo.nearbyMerchants = [];
   demo.nearbyRefreshAttempted = false;
@@ -4522,7 +4106,6 @@ app.post('/reset-demo', function(req, res) {
 if (require.main === module) {
   app.listen(PORT, function() {
     console.log('NETS Vouch AI running on http://localhost:' + PORT);
-    console.log('FOURSQUARE_API_KEY configured: ' + (process.env.FOURSQUARE_API_KEY ? 'yes' : 'no'));
   });
 }
 module.exports = { app: app, createInitialDemo: createInitialDemo, demoStore: demoStore,

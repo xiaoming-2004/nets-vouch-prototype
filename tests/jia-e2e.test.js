@@ -328,20 +328,20 @@ test('another browser never inherits Jia selection, transaction, credit or Vouch
   assert.equal((await other.request('/payment-success/' + paid.transaction.id)).status, 404);
 });
 
-test('rejecting from a loaded Foursquare batch makes no extra provider request', async function() {
+test('rejecting from a loaded Google batch makes no extra provider request', async function() {
   clearDiscoveryCache();
-  process.env.FOURSQUARE_API_KEY = 'test-only-key';
+  process.env.GOOGLE_PLACES_API_KEY = 'test-only-key';
   const places = ['A', 'B', 'C', 'D', 'E'].map(function(label, index) {
-    return { fsq_place_id: 'jia-e2e-' + label, name: 'Food ' + label,
-      latitude: 1.451 + index * 0.0001, longitude: 103.821,
-      distance: 100 + index * 60, categories: [{ name: 'Restaurant' }],
-      location: { formatted_address: 'Singapore' } };
+    return { id: 'jia-e2e-' + label, displayName: { text: 'Food ' + label },
+      primaryType: 'restaurant', types: ['restaurant', 'food'],
+      location: { latitude: 1.451 + index * 0.0001, longitude: 103.821 },
+      formattedAddress: 'Singapore' };
   });
   let providerCalls = 0;
   global.fetch = async function(url) {
-    assert.equal(new URL(String(url)).hostname, 'places-api.foursquare.com');
+    assert.equal(new URL(String(url)).hostname, 'places.googleapis.com');
     providerCalls += 1;
-    return { ok: true, json: async function() { return { results: places }; } };
+    return { ok: true, status: 200, json: async function() { return { places: places }; } };
   };
   const jia = visitor();
   await jia.request('/setup-preferences', { moodCuisine: 'any', dietaryPreference: 'none' });

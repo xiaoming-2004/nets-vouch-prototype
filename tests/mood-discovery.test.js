@@ -55,16 +55,8 @@ function generalPlaces(count, startMetres) {
   return list;
 }
 
-function fsqResult(id, name, categoryName, metres) {
-  return { fsq_place_id: id, name: name, latitude: ORIGIN.latitude + (metres || 100) / M,
-    longitude: ORIGIN.longitude, distance: metres || 100,
-    categories: [{ name: categoryName || 'Restaurant' }],
-    location: { formatted_address: 'Woodlands, Singapore' } };
-}
-
-// Google Nearby + Text (keyed by textQuery), Foursquare (keyed by query) and OpenAI ranking.
 function mockProviders(options) {
-  const calls = { nearby: 0, text: [], foursquare: [], openai: [] };
+  const calls = { nearby: 0, text: [], other: [], groq: [] };
   global.fetch = async function(url, init) {
     const target = String(url);
     const body = init && init.body ? JSON.parse(init.body) : {};
@@ -80,19 +72,14 @@ function mockProviders(options) {
       return { ok: true, json: async function() { return { places: places }; } };
     }
     const host = new URL(target).hostname;
-    if (host === 'places-api.foursquare.com') {
-      const query = new URL(target).searchParams.get('query');
-      calls.foursquare.push(query);
-      const results = (options.foursquare && options.foursquare[query]) || [];
-      return { ok: true, json: async function() { return { results: results }; } };
-    }
-    if (host === 'api.openai.com') {
-      calls.openai.push(body);
-      if (!options.openai) return { ok: false, status: 500 };
+    if (host === 'api.groq.com') {
+      calls.groq.push(body);
+      if (!options.groq) return { ok: false, status: 500 };
       return { ok: true, json: async function() {
-        return { choices: [{ message: { content: JSON.stringify(rankingFixture(options.openai, body.messages)) } }] };
+        return { choices: [{ message: { content: JSON.stringify(rankingFixture(options.groq, body.messages)) } }] };
       } };
     }
+    calls.other.push(host);
     return { ok: false, status: 404 };
   };
   return calls;
@@ -202,30 +189,15 @@ test('MOOD 5: too few mood results still fall back to the one broad Nearby Searc
   assert.ok(nearby.merchants.some(function(m) { return m.id === 'google-g0'; }));
 });
 
-test('MOOD 5b: Foursquare uses the mood as its primary query when there is no craving', async function() {
-  process.env.PLACES_PROVIDER = 'foursquare';
-  process.env.FOURSQUARE_API_KEY = 'test-fsq';
-  const calls = mockProviders({ foursquare: {
-    pasta: [fsqResult('p1', 'Pasta Corner', 'Italian Restaurant', 120),
-      fsqResult('p2', 'Second Pasta', 'Restaurant', 160), fsqResult('p3', 'Third Pasta', 'Restaurant', 200),
-      fsqResult('p4', 'Fourth Pasta', 'Restaurant', 240), fsqResult('p5', 'Fifth Pasta', 'Restaurant', 280)]
-  } });
-  const nearby = await getNearbyMerchants(ORIGIN, 'jia', '', 30, 'none', 'pasta');
-  assert.deepEqual(calls.foursquare, ['pasta'], 'the mood replaces the generic query=food search');
-  assert.equal(nearby.source, 'foursquare');
-  assert.ok(nearby.merchants.every(function(m) { return m.fromMoodSearch; }));
-});
-
-test('MOOD 5c: a failed Google mood search still falls back to Foursquare', async function() {
+test('MOOD 5c: a failed Google mood search falls back to the curated demo merchants and contacts no other provider', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
-  process.env.FOURSQUARE_API_KEY = 'test-fsq';
-  const calls = mockProviders({ textStatus: 500, nearbyStatus: 500,
-    foursquare: { bread: [fsqResult('b1', 'Toast House', 'Bakery', 90)] } });
+  process.env.FOURSQUARE_API_KEY = 'stale-key-from-an-old-env';
+  const calls = mockProviders({ textStatus: 500, nearbyStatus: 500 });
   const nearby = await getNearbyMerchants(ORIGIN, 'jia', '', 30, 'none', 'bread');
   assert.deepEqual(calls.text, ['bread']);
-  assert.equal(nearby.source, 'foursquare', 'provider fallback is unchanged');
-  assert.deepEqual(calls.foursquare, ['bread', 'food'],
-    'the mood is the primary query; the broad "food" query is still the one fallback');
+  assert.equal(nearby.source, 'local-fallback');
+  assert.equal(nearby.demoFallback, true);
+  assert.deepEqual(calls.other, [], 'no other provider is ever contacted');
 });
 
 // MOOD 6 ---------------------------------------------------------------------------------------
@@ -235,15 +207,6 @@ test('MOOD 6: both inputs use one combined query when intent AI is unavailable',
   const nearby = await getNearbyMerchants(ORIGIN, 'jia', 'crispy chicken', 30, 'none', 'rice');
   assert.deepEqual(calls.text, ['crispy chicken rice']);
   assert.ok(nearby.merchants.every(m => m.fromMoodSearch && m.fromCravingSearch));
-});
-
-test('MOOD 6b: Foursquare uses one combined input query and preserves provenance', async function() {
-  process.env.PLACES_PROVIDER = 'foursquare'; process.env.FOURSQUARE_API_KEY = 'test-fsq';
-  const calls = mockProviders({ foursquare: { 'crispy chicken noodles': [fsqResult('r1', 'Chicken Noodles', 'Noodle Restaurant', 100)] } });
-  const nearby = await getNearbyMerchants(ORIGIN, 'jia', 'crispy chicken', 30, 'none', 'noodles');
-  assert.deepEqual(calls.foursquare, ['crispy chicken noodles', 'food']);
-  assert.equal(nearby.merchants[0].fromMoodSearch, true);
-  assert.equal(nearby.merchants[0].fromCravingSearch, true);
 });
 
 // MOOD 7 ---------------------------------------------------------------------------------------
@@ -318,18 +281,18 @@ test('MOOD 9: ranking receives factual inputs and retrieval flags without a dete
 
 test('MOOD 9b: AI output still cannot override the distance constraint under an active mood', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
-  process.env.OPENAI_API_KEY = 'test-openai';
+  process.env.GROQ_API_KEY = 'test-groq';
   const calls = mockProviders({
     text: { noodles: [place('far', 'Far Ramen Bar', 900, { primaryType: 'ramen_restaurant' })]
       .concat(generalPlaces(5, 60)) },
-    openai: { merchantId: 'google-far', relevance: 'high', budgetFit: 'unknown', reason: 'Ramen fits your mood.' }
+    groq: { merchantId: 'google-far', relevance: 'high', budgetFit: 'unknown', reason: 'Ramen fits your mood.' }
   });
   const demo = createInitialDemo('jia');
   demo.profile.moodCuisine = 'noodles';
   demo.profile.maxDistanceMinutes = 5; // 400 m
   const nearby = await getNearbyMerchants(ORIGIN, 'jia', '', 5, 'none', 'noodles');
   const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], [], demo, []);
-  assert.ok(!JSON.stringify(calls.openai[0]).includes('google-far'), 'the AI never sees the 900 m merchant');
+  assert.ok(!JSON.stringify(calls.groq[0]).includes('google-far'), 'the AI never sees the 900 m merchant');
   assert.notEqual(result.merchant.id, 'google-far');
   assert.ok(result.merchant.distanceMetres <= 400);
 });

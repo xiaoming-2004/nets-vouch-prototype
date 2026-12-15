@@ -49,21 +49,19 @@ A Payment-Verified Vouch means the user completed an eligible simulated NETS pay
 
 ## Smart Match
 
-Rules determine what is possible: dietary preference, known budget and distance information, and campaign availability. With permission, browser geolocation sends current coordinates to the server for optional live discovery: Google Places API (New) is the default provider (`GOOGLE_PLACES_API_KEY`) and Foursquare Places is the automatic fallback (`FOURSQUARE_API_KEY`); `PLACES_PROVIDER` swaps the order. Discovered places receive clearly simulated demo campaigns; this does not indicate real NETS participation. When location or both providers are unavailable, the Republic Polytechnic demo location and local merchants keep Smart Match working. Distance is shown in metres, not walking time; there is no routing API. After filtering, optional server-side ranking tries Groq first (`GROQ_API_KEY`), then OpenAI `gpt-4o-mini` with whatever time remains (`OPENAI_API_KEY`), then local rule-based ranking. Invalid or unavailable AI results always fall back to the rules. This is not production AI integration.
+Rules determine what is possible: dietary preference, known budget and distance information, and campaign availability. With permission, browser geolocation sends current coordinates to the server for optional live discovery: Google Places API (New) is the only live discovery provider (`GOOGLE_PLACES_API_KEY`). Discovered places receive clearly simulated demo campaigns; this does not indicate real NETS participation. When location or Google is unavailable, the Republic Polytechnic demo location and local merchants keep Smart Match working. Distance is shown in metres, not walking time; there is no routing API. After filtering, optional server-side ranking and craving interpretation use Groq (`GROQ_API_KEY`), then local rule-based ranking. Invalid or unavailable AI results always fall back to the rules. This is not production AI integration.
 
-One overall deadline covers discovery, dietary research and ranking for each request, and every
+One overall deadline covers discovery and ranking for each request, and every
 provider call is sized from the time left and cancelled at the deadline. Provider results are cached
 briefly per location, search radius and query; distances are always recalculated for the current
 visitor, so a cached entry never carries another person's data.
 
-### Dietary verification
+### Dietary matching
 
-With an active dietary restriction (Halal, vegetarian or vegan), a merchant is only ever offered as
-suitable when retrieved evidence about **that outlet** supports it (`TAVILY_API_KEY` for retrieval,
-Groq or OpenAI for analysis). Without verification the app says so — "no verified matches",
-"still checking", or "couldn't check right now" — and recommends nothing. It never presents an
-unverified outlet as suitable, and evidence about a different outlet or a brand as a whole never
-verifies a specific stall.
+With an active dietary restriction (Halal, vegetarian or vegan), a merchant is only offered as
+suitable when that merchant has itself listed the option in its own merchant settings. Nothing is
+inferred from a place's name, type or search terms, and no web research or third-party verification
+is performed. Merchants that have listed nothing are never presented as suitable.
 
 ## Merchant dashboard and Business Report
 
@@ -120,7 +118,7 @@ never calls a real external API or reads credentials from `.env`.
 
 ## Prototype boundaries
 
-QR detection, NETS payment processing and verification, merchant participation, campaigns, Smart Match fallback ranking, rewards, referral conversion, and platform-fee accounting are simulated for the Open House prototype. Optional Google Places, Foursquare Places, Groq, OpenAI and Tavily calls are real external APIs, but are not production NETS integrations. There is no production NETS API, settlement, POS, merchant billing, or production AI integration.
+QR detection, NETS payment processing and verification, merchant participation, campaigns, Smart Match fallback ranking, rewards, referral conversion, and platform-fee accounting are simulated for the Open House prototype. Optional Google Places and Groq calls (and Upstash Redis for deployed sessions) are real external services, but are not production NETS integrations. There is no production NETS API, settlement, POS, merchant billing, or production AI integration.
 
 ### Known limitations
 

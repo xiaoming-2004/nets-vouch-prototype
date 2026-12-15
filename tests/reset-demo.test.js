@@ -277,18 +277,18 @@ test('campaign configuration and illustrative baseline survive; live caps, fees,
   assert.match(results.html, /Illustrative Prototype Data/i);
 });
 
-test('Foursquare discovery cache is preserved across demo reset', async function() {
+test('Google discovery cache is preserved across demo reset', async function() {
   clearDiscoveryCache();
   const v = visitor();
   await reset(v);
-  process.env.FOURSQUARE_API_KEY = 'test-key';
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
   const location = { latitude: 1.4521, longitude: 103.8221 };
   let calls = 0;
   global.fetch = async function() {
     calls += 1;
-    return { ok: true, json: async function() { return { results: [{ fsq_place_id: 'reset-cache',
-      name: 'Cache Café', latitude: 1.4522, longitude: 103.8222, distance: 100,
-      categories: [{ name: 'Restaurant' }], location: { formatted_address: 'Singapore' } }] }; } };
+    return { ok: true, status: 200, json: async function() { return { places: [{ id: 'reset-cache',
+      displayName: { text: 'Cache Café' }, primaryType: 'restaurant', types: ['restaurant', 'food'],
+      location: { latitude: 1.4522, longitude: 103.8222 }, formattedAddress: 'Singapore' }] }; } };
   };
   await getNearbyMerchants(location, 'jia', '');
   assert.equal(calls, 1);

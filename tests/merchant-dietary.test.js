@@ -311,14 +311,14 @@ test('DIET 8: with nothing listed nearby the app says exactly that, and offers t
 // 9 --------------------------------------------------------------------------------------------
 test('DIET 9: unrelated Smart Match ranking still works with no dietary preference', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
-  process.env.OPENAI_API_KEY = 'test-openai';
+  process.env.GROQ_API_KEY = 'test-groq';
   let rankPrompt = '';
   const base = mockProviders({ text: { 'crispy chicken': [place('a', 'Crispy Chicken House', 120),
     place('b', 'Far Noodle Bar', 900)] }, nearby: [] });
   const withRanker = global.fetch;
   global.fetch = async function(url, init) {
     const body = init && init.body ? JSON.parse(init.body) : {};
-    if (new URL(String(url)).hostname === 'api.openai.com') {
+    if (new URL(String(url)).hostname === 'api.groq.com') {
       rankPrompt = body.messages.map(function(m) { return m.content; }).join('\n');
       return { ok: true, json: async function() {
         return { choices: [{ message: { content: JSON.stringify(rankingFixture({ merchantId: 'google-a', relevance: 'high',

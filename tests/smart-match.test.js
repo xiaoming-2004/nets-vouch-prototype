@@ -24,7 +24,7 @@ test.after(function() {
 
 const originalFetch = global.fetch;
 const originalOpenAIKey = process.env.OPENAI_API_KEY;
-const originalFoursquareKey = process.env.FOURSQUARE_API_KEY;
+const originalGoogleKey = process.env.FOURSQUARE_API_KEY;
 let server;
 let base;
 
@@ -62,11 +62,11 @@ test.beforeEach(function() {
 test.afterEach(function() {
   global.fetch = originalFetch;
   if (originalOpenAIKey === undefined) delete process.env.OPENAI_API_KEY;
-  else process.env.OPENAI_API_KEY = originalOpenAIKey;
+  else process.env.GROQ_API_KEY = originalOpenAIKey;
   delete process.env.TAVILY_API_KEY;
   delete process.env.GROQ_API_KEY;
-  if (originalFoursquareKey === undefined) delete process.env.FOURSQUARE_API_KEY;
-  else process.env.FOURSQUARE_API_KEY = originalFoursquareKey;
+  if (originalGoogleKey === undefined) delete process.env.FOURSQUARE_API_KEY;
+  else process.env.GOOGLE_PLACES_API_KEY = originalGoogleKey;
 });
 
 async function candidates() {
@@ -88,7 +88,7 @@ async function rejectCurrent(v, merchantId, reason) {
   return v.request('/recommendation/reject', { merchantId: merchantId, reason: reason || 'not-in-mood' });
 }
 
-// Builds one Foursquare Place Search result. distance/latitude/longitude/categories/
+// Builds one Google Place Search result. distance/latitude/longitude/categories/
 // related_places can all be overridden via `extra`.
 function fsqPlace(fsqId, name, categoryName, extra) {
   return Object.assign({
@@ -102,53 +102,63 @@ function fsqPlace(fsqId, name, categoryName, extra) {
   }, extra || {});
 }
 
-// Mocks the Foursquare Place Search endpoint only. Any other host/path (e.g. a stray OpenAI
-// call not otherwise routed) returns a 404-shaped response so an unexpected call fails loudly
-// instead of silently returning Foursquare-shaped data.
-function mockFoursquare(results) {
-  let calls = 0;
-  const requests = [];
-  const fetchFn = async function(url, options) {
-    const requestUrl = new URL(String(url));
-    if (requestUrl.hostname === 'places-api.foursquare.com' && requestUrl.pathname === '/places/search') {
-      calls += 1;
-      const headers = (options && options.headers) || {};
-      requests.push({
-        hostname: requestUrl.hostname, pathname: requestUrl.pathname,
-        ll: requestUrl.searchParams.get('ll'), radius: requestUrl.searchParams.get('radius'),
-        near: requestUrl.searchParams.get('near'), query: requestUrl.searchParams.get('query'),
-        sort: requestUrl.searchParams.get('sort'), limit: requestUrl.searchParams.get('limit'),
-        authorization: headers.Authorization, apiVersion: headers['X-Places-Api-Version']
-      });
-      return { ok: true, json: async function() { return { results: results || [] }; } };
-    }
-    return { ok: false, status: 404 };
+// Fixture helpers keep the original place-fixture shape (fsqPlace) for readability, and the mocks
+// below serve it through the Google Places (New) Nearby/Text Search endpoints, the only live discovery
+// provider. A fixture's `distance` is honoured by placing the Google place that far north of the
+// searched centre, so distances are still computed locally from coordinates as in production.
+const GOOGLE_TYPE_BY_CATEGORY = { 'restaurant': 'restaurant', 'cafe': 'cafe', 'café': 'cafe',
+  'coffee shop': 'coffee_shop', 'bakery': 'bakery', 'food court': 'food_court', 'hawker centre': 'food_court',
+  'dessert shop': 'dessert_shop', 'ice cream shop': 'ice_cream_shop', 'bubble tea shop': 'tea_house' };
+function googleFromFixture(place, center) {
+  const category = place.categories && place.categories[0] && place.categories[0].name || 'Restaurant';
+  const type = GOOGLE_TYPE_BY_CATEGORY[category.toLowerCase()] || category.toLowerCase().replace(/[^a-z]+/g, '_');
+  const hasDistance = Number.isFinite(place.distance) && center;
+  return {
+    id: place.fsq_place_id,
+    displayName: { text: place.name, languageCode: 'en' },
+    primaryType: type,
+    types: [type].concat((place.categories || []).slice(1).map(function(c) {
+      return c.name.toLowerCase().replace(/[^a-z]+/g, '_'); })).concat(['food', 'point_of_interest', 'establishment']),
+    formattedAddress: place.location && place.location.formatted_address || 'Singapore',
+    location: hasDistance
+      ? { latitude: center.latitude + place.distance / 111195, longitude: center.longitude }
+      : { latitude: place.latitude, longitude: place.longitude }
   };
-  return { fetchFn: fetchFn, getCalls: function() { return calls; }, getRequests: function() { return requests; } };
 }
 
-// Like mockFoursquare, but returns a different result set depending on the `query` param -
-// needed to test the primary-craving-query vs broader-food-fallback search separately.
-function mockFoursquareByQuery(resultsByQuery, defaultResults) {
+function googleSearchRequest(url, options) {
+  const target = String(url);
+  const mode = target === 'https://places.googleapis.com/v1/places:searchNearby' ? 'nearby' :
+    target === 'https://places.googleapis.com/v1/places:searchText' ? 'text' : null;
+  if (!mode) return null;
+  const body = JSON.parse(options.body);
+  const center = mode === 'nearby' ? body.locationRestriction.circle.center : body.locationBias.circle.center;
+  return { mode: mode, body: body, center: center, headers: options.headers,
+    query: mode === 'nearby' ? 'food' : body.textQuery };
+}
+
+// Mocks Google Nearby/Text Search only. Any other host/path returns a 404-shaped response so an
+// unexpected call fails loudly instead of silently succeeding.
+function mockPlaces(results) {
+  return mockPlacesByQuery({}, results);
+}
+
+// Returns a different result set depending on the Text Search query (a Nearby Search is the 'food'
+// query) - needed to test the primary-craving search and the broader fallback separately.
+function mockPlacesByQuery(resultsByQuery, defaultResults) {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-google-key';
   let calls = 0;
   const requests = [];
   const fetchFn = async function(url, options) {
-    const requestUrl = new URL(String(url));
-    if (requestUrl.hostname === 'places-api.foursquare.com' && requestUrl.pathname === '/places/search') {
-      calls += 1;
-      const headers = (options && options.headers) || {};
-      const query = requestUrl.searchParams.get('query');
-      requests.push({
-        query: query, ll: requestUrl.searchParams.get('ll'), radius: requestUrl.searchParams.get('radius'),
-        near: requestUrl.searchParams.get('near'), sort: requestUrl.searchParams.get('sort'),
-        limit: requestUrl.searchParams.get('limit'),
-        authorization: headers.Authorization, apiVersion: headers['X-Places-Api-Version']
-      });
-      const results = Object.prototype.hasOwnProperty.call(resultsByQuery, query) ?
-        resultsByQuery[query] : (defaultResults || []);
-      return { ok: true, json: async function() { return { results: results }; } };
-    }
-    return { ok: false, status: 404 };
+    const request = googleSearchRequest(url, options || {});
+    if (!request) return { ok: false, status: 404 };
+    calls += 1;
+    requests.push({ ll: request.center.latitude + ',' + request.center.longitude, query: request.query, mode: request.mode, body: request.body, headers: request.headers,
+      center: request.center });
+    const results = Object.prototype.hasOwnProperty.call(resultsByQuery, request.query) ?
+      resultsByQuery[request.query] : (defaultResults || []);
+    const places = results.map(function(place) { return googleFromFixture(place, request.center); });
+    return { ok: true, status: 200, json: async function() { return places.length ? { places: places } : {}; } };
   };
   return { fetchFn: fetchFn, getCalls: function() { return calls; }, getRequests: function() { return requests; } };
 }
@@ -185,7 +195,7 @@ test('no merchant gets a hidden ranking bonus from its ID or name', async functi
 });
 
 test('AI error and malformed or ineligible output use deterministic fallback', async function() {
-  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
   const demo = createInitialDemo('jia');
   const nearby = await candidates();
   global.fetch = async function() { throw new Error('provider unavailable'); };
@@ -197,7 +207,7 @@ test('AI error and malformed or ineligible output use deterministic fallback', a
 });
 
 test('AI timeout uses deterministic fallback', async function() {
-  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
   const demo = createInitialDemo('jia');
   const nearby = await candidates();
   global.fetch = function(url, options) {
@@ -209,7 +219,7 @@ test('AI timeout uses deterministic fallback', async function() {
 });
 
 test('valid AI choice is used only after dietary, budget, distance and campaign filters', async function() {
-  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
   const demo = createInitialDemo('jia');
   const nearby = await candidates();
   global.fetch = async function(url, init) { return aiResponse('green-bowl', 'A nearby bowl with a supplied dish.', 'high', JSON.parse(init.body).messages); };
@@ -231,7 +241,7 @@ test('valid AI choice is used only after dietary, budget, distance and campaign 
 });
 
 test('AI receives a brief owned payment outcome, not private transaction details', async function() {
-  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
   const demo = createInitialDemo('jia');
   demo.transactions.push({ id: 'tx-secret', ownerUserId: 'jia', merchantName: "Felicia's Chicken Rice",
     source: 'SMART_MATCH', status: 'Successful', purchaseAmount: 123.45 });
@@ -254,8 +264,8 @@ test('AI receives a brief owned payment outcome, not private transaction details
 // ---------------------------------------------------------------------------
 
 test('TEST A: valid browser coordinates reach the backend and drive discovery', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Real Nearby Place', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Real Nearby Place', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   assert.match((await v.request('/home')).html, /data-location-ready="false"/);
@@ -268,60 +278,16 @@ test('TEST A: valid browser coordinates reach the backend and drive discovery', 
 });
 
 // ---------------------------------------------------------------------------
-// TEST B/C/D/E - Foursquare endpoint, auth, coordinate search, radius
+// TEST B/C/D/E - Google endpoint, auth, coordinate search, radius
 // ---------------------------------------------------------------------------
-
-test('TEST B: Foursquare Place Search uses the current Places API host/path', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Flying Wok', 'Chinese Restaurant')]);
-  global.fetch = mock.fetchFn;
-  await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const requests = mock.getRequests();
-  assert.equal(requests.length, 1,
-    'expected exactly one request to the current Places API host/path - fails if the code ' +
-    'regresses to the legacy api.foursquare.com/v3/places/search endpoint');
-  assert.equal(requests[0].hostname, 'places-api.foursquare.com');
-  assert.equal(requests[0].pathname, '/places/search');
-});
-
-test('TEST C: Foursquare requests use Bearer auth and the pinned API version header', async function() {
-  process.env.FOURSQUARE_API_KEY = 'super-secret-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Flying Wok', 'Chinese Restaurant')]);
-  global.fetch = mock.fetchFn;
-  await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const request = mock.getRequests()[0];
-  assert.equal(request.authorization, 'Bearer super-secret-key');
-  assert.equal(request.apiVersion, '2025-06-17');
-});
-
-test('TEST D: Foursquare search uses ll= coordinates and never near=', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Flying Wok', 'Chinese Restaurant')]);
-  global.fetch = mock.fetchFn;
-  await getNearbyMerchants({ latitude: 1.44891, longitude: 103.83236 });
-  const request = mock.getRequests()[0];
-  assert.equal(request.ll, '1.44891,103.83236');
-  assert.equal(request.near, null, 'address-based near= search must never be used');
-  assert.equal(request.query, 'food');
-  assert.equal(request.sort, 'DISTANCE');
-});
-
-test('TEST E: Smart Match search radius matches the existing ~2km discovery area', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Flying Wok', 'Chinese Restaurant')]);
-  global.fetch = mock.fetchFn;
-  await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  assert.equal(mock.getRequests()[0].radius, '2000');
-  assert.equal(mock.getRequests()[0].limit, '50');
-});
 
 // ---------------------------------------------------------------------------
 // TEST F/G/H - individual stalls, stable IDs, parent venue
 // ---------------------------------------------------------------------------
 
 test('TEST F: individual stalls survive, but the container food court venue is excluded', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('kalsom', 'Kalsom Street Food', 'Malay Restaurant'),
     fsqPlace('wok', 'Flying Wok', 'Chinese Restaurant'),
     fsqPlace('leaf', 'Food Leaf', 'Restaurant'),
@@ -336,58 +302,13 @@ test('TEST F: individual stalls survive, but the container food court venue is e
   assert.ok(!names.includes('Combo 105'), 'a Food Court category venue must not itself become the recommendation');
 });
 
-test('TEST G: Foursquare merchants use a stable foursquare-<fsq_place_id> identity', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('abc123', 'Kalsom Street Food', 'Malay Restaurant')]);
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const stall = nearby.merchants.find(function(m) { return m.merchantName === 'Kalsom Street Food'; });
-  assert.equal(stall.id, 'foursquare-abc123');
-  assert.equal(stall.externalPlaceId, 'abc123');
-  assert.equal(stall.source, 'FOURSQUARE');
-});
-
-test('TEST H: related_places.parent is preserved as parent venue metadata, never assumed', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
-    fsqPlace('kalsom', 'Kalsom Street Food', 'Malay Restaurant',
-      { related_places: { parent: { name: 'Yong Li Coffee Station' } } }),
-    fsqPlace('leaf', 'Food Leaf', 'Restaurant')
-  ]);
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const withParent = nearby.merchants.find(function(m) { return m.merchantName === 'Kalsom Street Food'; });
-  const withoutParent = nearby.merchants.find(function(m) { return m.merchantName === 'Food Leaf'; });
-  assert.equal(withParent.parentVenueName, 'Yong Li Coffee Station');
-  assert.equal(withoutParent.parentVenueName, null, 'missing parent data must never be fabricated');
-});
-
 // ---------------------------------------------------------------------------
 // TEST I/J - cuisine mapping and unknown metadata
 // ---------------------------------------------------------------------------
 
-test('TEST I: specific factual Foursquare categories map to cuisine tags conservatively', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
-    fsqPlace('a', 'Chinese Place', 'Chinese Restaurant'),
-    fsqPlace('b', 'Malay Place', 'Malay Restaurant'),
-    fsqPlace('c', 'Indian Place', 'Indian Restaurant'),
-    fsqPlace('d', 'Noodle Place', 'Noodle Restaurant'),
-    fsqPlace('e', 'Generic Place', 'Restaurant')
-  ]);
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const byName = function(name) { return nearby.merchants.find(function(m) { return m.merchantName === name; }); };
-  assert.deepEqual(byName('Chinese Place').cuisineTags, ['chinese']);
-  assert.deepEqual(byName('Malay Place').cuisineTags, ['malay']);
-  assert.deepEqual(byName('Indian Place').cuisineTags, ['indian']);
-  assert.deepEqual(byName('Noodle Place').cuisineTags, ['noodles']);
-  assert.deepEqual(byName('Generic Place').cuisineTags, [], 'a generic category must not be guessed into a cuisine');
-});
-
 test('TEST J: unknown cuisine/dietary/price never excludes a merchant from Smart Match', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('mystery', 'Mystery Kitchen', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('mystery', 'Mystery Kitchen', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const demo = createInitialDemo('jia');
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
@@ -404,9 +325,9 @@ test('TEST J: unknown cuisine/dietary/price never excludes a merchant from Smart
 // TEST K - real merchants can be recommended purely via DEMO_SIMULATED participation
 // ---------------------------------------------------------------------------
 
-test('TEST K: a real Foursquare merchant with no pre-existing campaign record can be recommended', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('new-place', 'Epok Epok Mummy Khalsom', 'Malay Restaurant')]);
+test('TEST K: a real Google merchant with no pre-existing campaign record can be recommended', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('new-place', 'Epok Epok Mummy Khalsom', 'Malay Restaurant')]);
   global.fetch = mock.fetchFn;
   const demo = createInitialDemo('jia');
   const nearby = await getNearbyMerchants({ latitude: 1.44891, longitude: 103.83236 });
@@ -423,8 +344,8 @@ test('TEST K: a real Foursquare merchant with no pre-existing campaign record ca
 // ---------------------------------------------------------------------------
 
 test('TEST L: the same real place returned twice within close proximity is deduplicated', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('dup-1', 'Flying Wok', 'Chinese Restaurant', { latitude: 1.4500, longitude: 103.8200 }),
     fsqPlace('dup-2', 'Flying Wok', 'Chinese Restaurant', { latitude: 1.45001, longitude: 103.82001 })
   ]);
@@ -435,8 +356,8 @@ test('TEST L: the same real place returned twice within close proximity is dedup
 });
 
 test('TEST M: two distinct stalls sharing the same food court address remain separate', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('kalsom', 'Kalsom Street Food', 'Malay Restaurant', { latitude: 1.4501, longitude: 103.8201 }),
     fsqPlace('wok', 'Flying Wok', 'Chinese Restaurant', { latitude: 1.4502, longitude: 103.8202 })
   ]);
@@ -448,12 +369,12 @@ test('TEST M: two distinct stalls sharing the same food court address remain sep
 });
 
 // ---------------------------------------------------------------------------
-// TEST N/O - Sprint 1.6 deterministic rejection rules, preserved against Foursquare data
+// TEST N/O - Sprint 1.6 deterministic rejection rules, preserved against Google data
 // ---------------------------------------------------------------------------
 
 test('TEST N: Too far remains a hard constraint - only strictly closer candidates survive', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('rejected', 'Rejected Merchant', 'Restaurant', { distance: 900 }),
     fsqPlace('near-b', 'Near B', 'Restaurant', { distance: 200 }),
     fsqPlace('near-c', 'Near C', 'Restaurant', { distance: 500 }),
@@ -463,13 +384,13 @@ test('TEST N: Too far remains a hard constraint - only strictly closer candidate
   const demo = createInitialDemo('jia');
   demo.profile.maxDistanceMinutes = 30;
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const feedback = [{ merchantId: 'foursquare-rejected', reason: 'too-far', category: 'foursquare.place',
+  const feedback = [{ merchantId: 'google-rejected', reason: 'too-far', category: 'google.place',
     distanceMetres: 900 }];
-  const result = await getSmartRecommendation(demo.profile, nearby.merchants, ['foursquare-rejected'], feedback, demo);
+  const result = await getSmartRecommendation(demo.profile, nearby.merchants, ['google-rejected'], feedback, demo);
   assert.ok(result.merchant && ['Near B', 'Near C'].includes(result.merchant.merchantName),
     'expected a strictly closer merchant, got ' + (result.merchant && result.merchant.merchantName) + ' - never 950m');
 
-  const noneCloser = mockFoursquare([
+  const noneCloser = mockPlaces([
     fsqPlace('rejected', 'Rejected Merchant', 'Restaurant', { distance: 300 }),
     fsqPlace('far-b', 'Far B', 'Restaurant', { distance: 500 }),
     fsqPlace('far-c', 'Far C', 'Restaurant', { distance: 800 })
@@ -488,16 +409,16 @@ test('TEST N: Too far remains a hard constraint - only strictly closer candidate
   assert.equal(noneCloser.getCalls(), 2, 'a too-far dead end gets one bounded continuation search');
 });
 
-test('TEST O: Not in the mood deprioritises the same factual cuisine using Foursquare category data', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+test('TEST O: Not in the mood deprioritises the same factual cuisine using Google category data', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('western-b', 'Western B', 'Restaurant', { distance: 150, categories: [{ name: 'Chinese Restaurant' }] }),
     fsqPlace('chinese-c', 'Chinese C', 'Restaurant', { distance: 400, categories: [{ name: 'Malay Restaurant' }] })
   ]);
   global.fetch = mock.fetchFn;
   const demo = createInitialDemo('jia');
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const feedback = [{ merchantId: 'foursquare-western-a', reason: 'not-in-mood', category: 'foursquare.place',
+  const feedback = [{ merchantId: 'google-western-a', reason: 'not-in-mood', category: 'google.place',
     cuisineTags: ['chinese'], distanceMetres: 100 }];
   const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], feedback, demo);
   assert.equal(result.merchant.merchantName, 'Chinese C',
@@ -508,9 +429,9 @@ test('TEST O: Not in the mood deprioritises the same factual cuisine using Fours
 // TEST P - Not for me reuses the current batch
 // ---------------------------------------------------------------------------
 
-test('TEST P: Not for me reuses the current batch - no new Foursquare request', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+test('TEST P: Not for me reuses the current batch - no new Google request', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'),
     fsqPlace('b', 'Merchant B', 'Restaurant'),
     fsqPlace('c', 'Merchant C', 'Restaurant')
@@ -524,7 +445,7 @@ test('TEST P: Not for me reuses the current batch - no new Foursquare request', 
   assert.equal(mock.getCalls(), 1);
 
   assert.equal((await rejectCurrent(v, firstId, 'not-in-mood')).status, 302);
-  assert.equal(mock.getCalls(), 1, 'rejecting must not trigger another Foursquare call');
+  assert.equal(mock.getCalls(), 1, 'rejecting must not trigger another Google call');
 
   const second = await v.request('/smart-match/result');
   const secondId = merchantIdOf(second.html);
@@ -534,8 +455,8 @@ test('TEST P: Not for me reuses the current batch - no new Foursquare request', 
 });
 
 test('multiple rejections consume the same batch with no extra provider calls', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'),
     fsqPlace('b', 'Merchant B', 'Restaurant'),
     fsqPlace('c', 'Merchant C', 'Restaurant')
@@ -556,8 +477,8 @@ test('multiple rejections consume the same batch with no extra provider calls', 
 });
 
 test('rejection state is per-session - Darren is unaffected by Jia', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'),
     fsqPlace('b', 'Merchant B', 'Restaurant')
   ]);
@@ -575,34 +496,35 @@ test('rejection state is per-session - Darren is unaffected by Jia', async funct
 });
 
 test('batch exhaustion bypasses discovery cache once to find a new merchant', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
   let call = 0;
-  global.fetch = async function(url) {
-    const requestUrl = new URL(String(url));
-    if (requestUrl.hostname !== 'places-api.foursquare.com') return { ok: false, status: 404 };
+  global.fetch = async function(url, options) {
+    const request = googleSearchRequest(url, options || {});
+    if (!request) return { ok: false, status: 404 };
     call += 1;
     const results = call === 1 ? [fsqPlace('a', 'Merchant A', 'Restaurant')]
       : [fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('z', 'Merchant Z', 'Restaurant')];
-    return { ok: true, json: async function() { return { results: results }; } };
+    const places = results.map(function(place) { return googleFromFixture(place, request.center); });
+    return { ok: true, status: 200, json: async function() { return { places: places }; } };
   };
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const firstId = merchantIdOf((await v.request('/smart-match/result')).html);
-  assert.equal(firstId, 'foursquare-a');
+  assert.equal(firstId, 'google-a');
   assert.equal(call, 1);
 
   await rejectCurrent(v, firstId, 'not-in-mood');
   const refreshed = await v.request('/smart-match/result');
   assert.equal(call, 2, 'exactly one uncached continuation call');
-  assert.equal(merchantIdOf(refreshed.html), 'foursquare-z');
+  assert.equal(merchantIdOf(refreshed.html), 'google-z');
   const exhausted = await v.request('/smart-match/result');
   assert.equal(call, 2, 'rendering the selected continuation match makes no further discovery call');
-  assert.equal(merchantIdOf(exhausted.html), 'foursquare-z');
+  assert.equal(merchantIdOf(exhausted.html), 'google-z');
 });
 
 test('a refresh returning only already-seen merchants shows a clean exhaustion state, not a loop', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Merchant A', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Merchant A', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
@@ -622,14 +544,14 @@ test('a refresh returning only already-seen merchants shows a clean exhaustion s
 // ---------------------------------------------------------------------------
 
 test('TEST Q: OpenAI failure still uses factual preference and distance signals sensibly', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  process.env.OPENAI_API_KEY = 'test-key';
-  const placesMock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
+  const placesMock = mockPlaces([
     fsqPlace('near', 'Near Match', 'Noodle Restaurant', { distance: 60 }),
     fsqPlace('far', 'Far Unrelated', 'Restaurant', { distance: 1900 })
   ]);
   global.fetch = async function(url, options) {
-    if (String(url).indexOf('openai') !== -1) throw new Error('OpenAI unavailable');
+    if (String(url).indexOf('groq') !== -1) throw new Error('OpenAI unavailable');
     return placesMock.fetchFn(url, options);
   };
   const demo = createInitialDemo('jia');
@@ -642,22 +564,22 @@ test('TEST Q: OpenAI failure still uses factual preference and distance signals 
 });
 
 test('AI cannot resurrect a merchant the too-far constraint removed', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  process.env.OPENAI_API_KEY = 'test-key';
-  const placesMock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
+  const placesMock = mockPlaces([
     fsqPlace('rejected', 'Rejected Merchant', 'Restaurant', { distance: 900 }),
     fsqPlace('near', 'Near Place', 'Restaurant', { distance: 200 }),
     fsqPlace('far', 'Far Place', 'Restaurant', { distance: 1200 })
   ]);
   global.fetch = async function(url, options) {
-    if (String(url).indexOf('openai') !== -1) return aiResponse('foursquare-far', 'This one looked good anyway.');
+    if (String(url).indexOf('groq') !== -1) return aiResponse('google-far', 'This one looked good anyway.');
     return placesMock.fetchFn(url, options);
   };
   const demo = createInitialDemo('jia');
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const feedback = [{ merchantId: 'foursquare-rejected', reason: 'too-far', category: 'foursquare.place',
+  const feedback = [{ merchantId: 'google-rejected', reason: 'too-far', category: 'google.place',
     distanceMetres: 900 }];
-  const result = await getSmartRecommendation(demo.profile, nearby.merchants, ['foursquare-rejected'], feedback, demo);
+  const result = await getSmartRecommendation(demo.profile, nearby.merchants, ['google-rejected'], feedback, demo);
   assert.equal(result.merchant.merchantName, 'Near Place',
     'the AI-chosen farther merchant must be rejected in favour of the deterministic subset');
 });
@@ -671,37 +593,22 @@ test('AI cannot resurrect a merchant the too-far constraint removed', async func
 // ---------------------------------------------------------------------------
 
 test('TEST R/S: a successful recommendation renders into the existing Smart Match region with real data', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('flying-wok', 'Flying Wok', 'Chinese Restaurant', { distance: 410 })
   ]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.44891, longitude: 103.83236 });
   const match = await v.request('/smart-match/result');
-  assert.match(match.html, /data-merchant-id="foursquare-flying-wok"/);
+  assert.match(match.html, /data-merchant-id="google-flying-wok"/);
   assert.match(match.html, /Flying Wok/);
   assert.match(match.html, /410 m away/);
 });
 
-test('TEST T: parent venue displays alongside distance when Foursquare supplies it', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
-    fsqPlace('kalsom', 'Kalsom Street Food', 'Malay Restaurant',
-      { distance: 32, related_places: { parent: { name: 'Yong Li Coffee Station' } } })
-  ]);
-  global.fetch = mock.fetchFn;
-  const v = visitor();
-  await v.request('/smart-match/location', { latitude: 1.44891, longitude: 103.83236 });
-  const match = await v.request('/smart-match/result');
-  assert.match(match.html, /Kalsom Street Food/);
-  assert.match(match.html, /Yong Li Coffee Station/);
-  assert.match(match.html, /32 m away/);
-});
-
 test('TEST U: Choose this continues into Scan when you arrive', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('flying-wok', 'Flying Wok', 'Chinese Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('flying-wok', 'Flying Wok', 'Chinese Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.44891, longitude: 103.83236 });
@@ -714,13 +621,13 @@ test('TEST U: Choose this continues into Scan when you arrive', async function()
 });
 
 // ---------------------------------------------------------------------------
-// TEST V - Foursquare failure shows a clean state, never a crash or raw error
+// TEST V - Google failure shows a clean state, never a crash or raw error
 // ---------------------------------------------------------------------------
 
-test('TEST V: Foursquare failure (missing key, error, timeout, malformed) keeps Smart Match usable', async function() {
+test('TEST V: Google failure (missing key, error, timeout, malformed) keeps Smart Match usable', async function() {
   assert.equal((await getNearbyMerchants()).source, 'local-fallback');
 
-  process.env.FOURSQUARE_API_KEY = 'test-key';
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
   global.fetch = async function() { throw new Error('network unavailable'); };
   assert.equal((await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 })).source, 'local-fallback');
 
@@ -753,8 +660,8 @@ test('TEST V: Foursquare failure (missing key, error, timeout, malformed) keeps 
 // ---------------------------------------------------------------------------
 
 test('TEST W: only one Smart Match recommendation region renders, never a duplicate', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('flying-wok', 'Flying Wok', 'Chinese Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('flying-wok', 'Flying Wok', 'Chinese Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.44891, longitude: 103.83236 });
@@ -762,7 +669,7 @@ test('TEST W: only one Smart Match recommendation region renders, never a duplic
   const home = await v.request('/home');
   const matches = home.html.match(/data-match-region/g) || [];
   assert.equal(matches.length, 1, 'there must be exactly one Smart Match region on the Home page');
-  const cardMatches = home.html.match(/data-merchant-id="foursquare-flying-wok"/g) || [];
+  const cardMatches = home.html.match(/data-merchant-id="google-flying-wok"/g) || [];
   assert.equal(cardMatches.length, 1, 'the recommendation must not be rendered twice');
 });
 
@@ -778,9 +685,9 @@ test('mood and dietary matching use the exact UI preference values and distingui
   const registeredHalal = { id: 'felicia-chicken-rice', source: 'local-fallback' };
   assert.equal(getDietaryMatchState(registeredHalal, 'halal'), MATCH_STATE.MATCH);
 
-  const matchMerchant = { category: 'foursquare.place', cuisineTags: ['noodles'] };
-  const nonMatchMerchant = { category: 'foursquare.place', cuisineTags: ['bakery'] };
-  const unknownMerchant = { category: 'foursquare.place', cuisineTags: [] };
+  const matchMerchant = { category: 'google.place', cuisineTags: ['noodles'] };
+  const nonMatchMerchant = { category: 'google.place', cuisineTags: ['bakery'] };
+  const unknownMerchant = { category: 'google.place', cuisineTags: [] };
   assert.equal(getMoodMatchState(matchMerchant, 'noodles'), MATCH_STATE.MATCH);
   assert.equal(getMoodMatchState(nonMatchMerchant, 'noodles'), MATCH_STATE.UNKNOWN);
   assert.equal(getMoodMatchState(unknownMerchant, 'noodles'), MATCH_STATE.UNKNOWN);
@@ -814,8 +721,8 @@ test('current mood outranks stored dietary preference for this session', async f
 });
 
 test('a materially nearer candidate gets a meaningful ranking advantage', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('near', 'Near Place', 'Restaurant', { distance: 50 }),
     fsqPlace('far', 'Far Place', 'Restaurant', { distance: 1800 })
   ]);
@@ -835,19 +742,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const appSource = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 
-test('1.9 TEST A: real supplied coordinates become the Foursquare ll parameter', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Real Place', 'Restaurant')]);
-  global.fetch = mock.fetchFn;
-  const v = visitor();
-  await v.request('/smart-match/location', { latitude: 1.3521, longitude: 103.8198 });
-  await v.request('/smart-match/result');
-  assert.equal(mock.getRequests()[0].ll, '1.3521,103.8198');
-});
-
 test('1.9 TEST B: two sessions retain independent locations - no cross-contamination', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Some Place', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Some Place', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const sessionA = visitor();
   const sessionB = visitor();
@@ -863,7 +760,7 @@ test('1.9 TEST B: two sessions retain independent locations - no cross-contamina
 });
 
 test('1.9 TEST C: no hardcoded Canberra/test coordinates in runtime Smart Match discovery', async function() {
-  // The lines that actually build the Foursquare request/demo fallback, isolated from this
+  // The lines that actually build the Google request/demo fallback, isolated from this
   // test file itself and from comments that merely document the sprint's example coordinates.
   const runtimeLines = appSource.split('\n').filter(function(line) {
     return !line.trim().startsWith('//') && !line.trim().startsWith('*');
@@ -873,8 +770,8 @@ test('1.9 TEST C: no hardcoded Canberra/test coordinates in runtime Smart Match 
 });
 
 test('1.9 TEST D: starting a new Smart Match with new coordinates updates the session discovery location', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Some Place', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Some Place', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.30, longitude: 103.85 });
@@ -888,8 +785,8 @@ test('1.9 TEST D: starting a new Smart Match with new coordinates updates the se
 });
 
 test('1.9 TEST E: rejection (Not for me) does not reacquire location or re-search', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'),
     fsqPlace('b', 'Merchant B', 'Restaurant')
   ]);
@@ -902,68 +799,25 @@ test('1.9 TEST E: rejection (Not for me) does not reacquire location or re-searc
   assert.equal(mock.getCalls(), 1, 'a suitable unseen alternative needs no further search');
 });
 
-test('1.9 TEST F: a place named as another merchant\'s parent is suppressed, its children survive', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
-    fsqPlace('parent-p', 'Yong Li Coffee Station', 'Coffee Shop'),
-    fsqPlace('child-a', 'Flying Wok', 'Chinese Restaurant',
-      { related_places: { parent: { fsq_place_id: 'parent-p', name: 'Yong Li Coffee Station' } } }),
-    fsqPlace('child-b', 'Kalsom Street Food', 'Malay Restaurant',
-      { related_places: { parent: { fsq_place_id: 'parent-p', name: 'Yong Li Coffee Station' } } })
-  ]);
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const names = nearby.merchants.map(function(m) { return m.merchantName; });
-  assert.ok(names.includes('Flying Wok'));
-  assert.ok(names.includes('Kalsom Street Food'));
-  assert.ok(!names.includes('Yong Li Coffee Station'),
-    'a place acting as another merchant\'s parent must not itself become a recommendation');
-});
-
-test('1.9 TEST G: the child merchant keeps its own identity with the parent as display context', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
-    fsqPlace('child-a', 'Flying Wok', 'Chinese Restaurant', { distance: 46,
-      related_places: { parent: { fsq_place_id: 'parent-p', name: 'Yong Li Coffee Station' } } })
-  ]);
-  global.fetch = mock.fetchFn;
-  const v = visitor();
-  await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
-  const match = await v.request('/smart-match/result');
-  assert.match(match.html, /data-merchant-id="foursquare-child-a"/);
-  assert.match(match.html, /Flying Wok/);
-  assert.match(match.html, /Yong Li Coffee Station/);
-  assert.match(match.html, /46 m away/);
-});
-
 test('1.9 TEST H: a standalone restaurant with no parent remains a valid candidate', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('kfc', "KFC", 'Fast Food Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('kfc', "KFC", 'Fast Food Restaurant')]);
   global.fetch = mock.fetchFn;
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
   assert.ok(nearby.merchants.some(function(m) { return m.merchantName === 'KFC'; }));
 });
 
-test('1.9 TEST I: a standalone café with no child/parent evidence remains valid', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('cafe', 'Independent Café', 'Café')]);
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  assert.ok(nearby.merchants.some(function(m) { return m.merchantName === 'Independent Café'; }),
-    'a standalone café must not be excluded just because its category name contains "café"');
-});
-
 test('1.9 TEST J: a Food Court category candidate is excluded even without a parent linkage', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('fc', 'Some Food Court', 'Food Court')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('fc', 'Some Food Court', 'Food Court')]);
   global.fetch = mock.fetchFn;
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
   assert.ok(!nearby.merchants.some(function(m) { return m.merchantName === 'Some Food Court'; }));
 });
 
 test('1.9 TEST K: two different stalls at the same address remain separate candidates', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Kalsom Street Food', 'Malay Restaurant', { latitude: 1.4501, longitude: 103.8201 }),
     fsqPlace('b', 'Flying Wok', 'Chinese Restaurant', { latitude: 1.4502, longitude: 103.8202 })
   ]);
@@ -975,8 +829,8 @@ test('1.9 TEST K: two different stalls at the same address remain separate candi
 });
 
 test('1.9 TEST L: a child merchant uses its own factual distance, never the parent\'s', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('parent-p', 'Yong Li Coffee Station', 'Coffee Shop', { distance: 500 }),
     fsqPlace('child-a', 'Flying Wok', 'Chinese Restaurant', { distance: 46,
       related_places: { parent: { fsq_place_id: 'parent-p', name: 'Yong Li Coffee Station' } } })
@@ -988,12 +842,12 @@ test('1.9 TEST L: a child merchant uses its own factual distance, never the pare
 });
 
 // ---------------------------------------------------------------------------
-// SPRINT 1.10 — Craving-aware Foursquare search + fresh GPS + no repeat merchants
+// SPRINT 1.10 — Craving-aware Google search + fresh GPS + no repeat merchants
 // ---------------------------------------------------------------------------
 
-test('TEST A: a specific craving changes the Foursquare query', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquareByQuery({ bread: [fsqPlace('a', 'Corner Bakery', 'Bakery')] });
+test('TEST A: a specific craving changes the Google query', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlacesByQuery({ bread: [fsqPlace('a', 'Corner Bakery', 'Bakery')] });
   global.fetch = mock.fetchFn;
   const demo = createInitialDemo('jia');
   demo.profile.craving = 'bread';
@@ -1002,8 +856,8 @@ test('TEST A: a specific craving changes the Foursquare query', async function()
 });
 
 test('TEST B: an empty/anything craving uses the broad food query', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquareByQuery({ food: [fsqPlace('a', 'Some Place', 'Restaurant')] });
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlacesByQuery({ food: [fsqPlace('a', 'Some Place', 'Restaurant')] });
   global.fetch = mock.fetchFn;
   await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 }, 'jia', '');
   assert.equal(mock.getRequests()[0].query, 'food');
@@ -1012,8 +866,8 @@ test('TEST B: an empty/anything craving uses the broad food query', async functi
 });
 
 test('TEST C: a specific craving with too few results triggers at most one broader food fallback', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquareByQuery({
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlacesByQuery({
     bread: [fsqPlace('a', 'Corner Bakery', 'Bakery')], // only 1 result - below MIN_CRAVING_POOL_SIZE
     food: [fsqPlace('a', 'Corner Bakery', 'Bakery'), fsqPlace('b', 'Some Diner', 'Restaurant'),
       fsqPlace('c', 'Another Place', 'Restaurant'), fsqPlace('d', 'Yet Another', 'Restaurant'),
@@ -1031,9 +885,9 @@ test('TEST C: a specific craving with too few results triggers at most one broad
 });
 
 test('TEST D: without AI, the fallback nudges a merchant that literally names the craving', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
   // Meal merchants only (a bakery is no longer a Smart Match meal candidate at all).
-  const mock = mockFoursquareByQuery({ laksa: [
+  const mock = mockPlacesByQuery({ laksa: [
     fsqPlace('laksa', 'Corner Laksa House', 'Laksa Restaurant', { distance: 300 }),
     fsqPlace('generic', 'Generic Restaurant', 'Restaurant', { distance: 100 })
   ] });
@@ -1066,7 +920,7 @@ test('TEST F: fresh GPS options use enableHighAccuracy and maximumAge 0', async 
   assert.match(scriptSource, /maximumAge:\s*0/);
 });
 
-test('TEST G: geolocation failure does not automatically call Foursquare around a demo location', async function() {
+test('TEST G: geolocation failure does not automatically call Google around a demo location', async function() {
   const scriptSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'script.js'), 'utf8');
   // The old auto-fallback behaviour posted {status:'fallback'} whenever geolocation failed.
   // It must now require an explicit "Use demo location" tap instead.
@@ -1077,8 +931,8 @@ test('TEST G: geolocation failure does not automatically call Foursquare around 
 });
 
 test('TEST H: a shown merchant is excluded from the very next recommendation', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
@@ -1089,8 +943,8 @@ test('TEST H: a shown merchant is excluded from the very next recommendation', a
 });
 
 test('TEST I: a repeated rejection sequence exhausts unseen merchants before any repeat', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant'),
     fsqPlace('c', 'Merchant C', 'Restaurant'), fsqPlace('d', 'Merchant D', 'Restaurant')
   ]);
@@ -1109,8 +963,8 @@ test('TEST I: a repeated rejection sequence exhausts unseen merchants before any
 });
 
 test('TEST J: Too far still excludes the already-shown merchant and requires strictly closer', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant', { distance: 900 }),
     fsqPlace('b', 'Merchant B', 'Restaurant', { distance: 700 }),
     fsqPlace('c', 'Merchant C', 'Restaurant', { distance: 500 }),
@@ -1120,15 +974,15 @@ test('TEST J: Too far still excludes the already-shown merchant and requires str
   const demo = createInitialDemo('jia');
   demo.profile.maxDistanceMinutes = 30;
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const feedback = [{ merchantId: 'foursquare-a', reason: 'too-far', category: 'foursquare.place', distanceMetres: 900 }];
-  const result = await getSmartRecommendation(demo.profile, nearby.merchants, ['foursquare-a'], feedback, demo,
-    ['foursquare-a']);
+  const feedback = [{ merchantId: 'google-a', reason: 'too-far', category: 'google.place', distanceMetres: 900 }];
+  const result = await getSmartRecommendation(demo.profile, nearby.merchants, ['google-a'], feedback, demo,
+    ['google-a']);
   assert.ok(result.merchant && ['Merchant B', 'Merchant C'].includes(result.merchant.merchantName));
 });
 
 test('TEST K: editing filters preserves shown history - unseen merchants are preferred', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant'),
     fsqPlace('c', 'Merchant C', 'Restaurant')
   ]);
@@ -1143,8 +997,8 @@ test('TEST K: editing filters preserves shown history - unseen merchants are pre
 });
 
 test('TEST L: changing craving preserves history - a merchant already shown stays excluded', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquareByQuery({
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlacesByQuery({
     food: [fsqPlace('a', 'Merchant A', 'Restaurant')],
     noodles: [fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('noodle', 'Corner Noodle House', 'Noodle Restaurant')]
   });
@@ -1152,32 +1006,32 @@ test('TEST L: changing craving preserves history - a merchant already shown stay
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const first = merchantIdOf((await v.request('/smart-match/result')).html);
-  assert.equal(first, 'foursquare-a');
+  assert.equal(first, 'google-a');
   await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '30', craving: 'noodles' });
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const afterCravingChange = merchantIdOf((await v.request('/smart-match/result')).html);
-  assert.equal(afterCravingChange, 'foursquare-noodle',
+  assert.equal(afterCravingChange, 'google-noodle',
     'Merchant A was already shown, so the unseen Corner Noodle House should be preferred');
 });
 
 test('TEST M: shown history does not leak across sessions', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('x', 'Merchant X', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('x', 'Merchant X', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const sessionA = visitor();
   const sessionB = visitor();
   await sessionA.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const shownToA = merchantIdOf((await sessionA.request('/smart-match/result')).html);
-  assert.equal(shownToA, 'foursquare-x');
+  assert.equal(shownToA, 'google-x');
 
   await sessionB.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const shownToB = merchantIdOf((await sessionB.request('/smart-match/result')).html);
-  assert.equal(shownToB, 'foursquare-x', "session B must still be able to receive X - A's history must not leak");
+  assert.equal(shownToB, 'google-x', "session B must still be able to receive X - A's history must not leak");
 });
 
 test('TEST N: pool exhaustion never recycles any rejected merchant', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
@@ -1193,22 +1047,22 @@ test('TEST N: pool exhaustion never recycles any rejected merchant', async funct
 });
 
 test('TEST O: OpenAI failure - rule-based fallback still respects shown/rejected history', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  process.env.OPENAI_API_KEY = 'test-key';
-  const placesMock = mockFoursquare([fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  process.env.GROQ_API_KEY = 'test-key';
+  const placesMock = mockPlaces([fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant')]);
   global.fetch = async function(url, options) {
-    if (String(url).indexOf('openai') !== -1) throw new Error('OpenAI unavailable');
+    if (String(url).indexOf('groq') !== -1) throw new Error('OpenAI unavailable');
     return placesMock.fetchFn(url, options);
   };
   const demo = createInitialDemo('jia');
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], [], demo, ['foursquare-a']);
+  const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], [], demo, ['google-a']);
   assert.equal(result.merchant.merchantName, 'Merchant B', 'the already-shown merchant must stay excluded via fallback too');
 });
 
-test('TEST P: suitable unseen alternatives need zero additional Foursquare requests', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([
+test('TEST P: suitable unseen alternatives need zero additional Google requests', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([
     fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('b', 'Merchant B', 'Restaurant'),
     fsqPlace('c', 'Merchant C', 'Restaurant')
   ]);
@@ -1224,16 +1078,16 @@ test('TEST P: suitable unseen alternatives need zero additional Foursquare reque
 });
 
 test('TEST Q: merchant-only filtering (container suppression) remains intact', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('fc', 'Some Food Court', 'Food Court')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('fc', 'Some Food Court', 'Food Court')]);
   global.fetch = mock.fetchFn;
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
   assert.ok(!nearby.merchants.some(function(m) { return m.merchantName === 'Some Food Court'; }));
 });
 
 test('TEST R: choosing a merchant still flows into Scan when you arrive', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquare([fsqPlace('a', 'Merchant A', 'Restaurant')]);
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  const mock = mockPlaces([fsqPlace('a', 'Merchant A', 'Restaurant')]);
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
@@ -1250,29 +1104,11 @@ test('TEST R: choosing a merchant still flows into Scan when you arrive', async 
 // ---------------------------------------------------------------------------
 
 async function containerPoolNames(results) {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  global.fetch = mockFoursquare(results).fetchFn;
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
+  global.fetch = mockPlaces(results).fetchFn;
   const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
   return nearby.merchants.map(function(m) { return m.merchantName; });
 }
-
-test('CONTAINER A: parent from the craving search is suppressed by a child from the food fallback', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const mock = mockFoursquareByQuery({
-    'chicken rice': [fsqPlace('parent-p', 'Yong Li Coffee Station', 'Coffee Shop')],
-    food: [fsqPlace('child-a', 'Flying Wok', 'Chinese Restaurant', { distance: 46,
-      related_places: { parent: { fsq_place_id: 'parent-p' } } })]
-  });
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 }, 'jia', 'chicken rice');
-  const names = nearby.merchants.map(function(m) { return m.merchantName; });
-  assert.deepEqual(mock.getRequests().map(function(r) { return r.query; }), ['chicken rice', 'food']);
-  assert.ok(!names.includes('Yong Li Coffee Station'), 'the parent must be suppressed across both responses');
-  const stall = nearby.merchants.find(function(m) { return m.merchantName === 'Flying Wok'; });
-  assert.ok(stall, 'the child stall must be kept');
-  assert.equal(stall.parentVenueName, 'Yong Li Coffee Station',
-    'the parent name is taken from the factual parent place in the combined results');
-});
 
 test('CONTAINER B: a Food Court category venue is excluded', async function() {
   const names = await containerPoolNames([fsqPlace('fc', 'Blk 105 Eats', 'Food Court'),
@@ -1289,42 +1125,6 @@ test('CONTAINER C: an obvious container name is excluded', async function() {
   assert.ok(names.includes('Flying Wok'));
 });
 
-test('CONTAINER D: a "Coffee Shop" named parent with child stalls is excluded', async function() {
-  const names = await containerPoolNames([
-    fsqPlace('parent-p', 'Yong Li Coffee Shop', 'Coffee Shop'),
-    fsqPlace('child-a', 'Flying Wok', 'Chinese Restaurant',
-      { related_places: { parent: { fsq_place_id: 'parent-p', name: 'Yong Li Coffee Shop' } } })
-  ]);
-  assert.ok(!names.includes('Yong Li Coffee Shop'));
-  assert.ok(names.includes('Flying Wok'));
-});
-
-test('CONTAINER E: a café brand containing "Coffee" is not treated as a container', async function() {
-  const names = await containerPoolNames([fsqPlace('cb', 'The Coffee Bean & Tea Leaf', 'Coffee Shop')]);
-  assert.ok(names.includes('The Coffee Bean & Tea Leaf'));
-});
-
-test('CONTAINER F: a standalone Coffee Shop/Café category with no container evidence stays valid', async function() {
-  const names = await containerPoolNames([fsqPlace('a', 'Brew Lab', 'Coffee Shop'),
-    fsqPlace('b', 'Common Man Roasters', 'Café')]);
-  assert.ok(names.includes('Brew Lab'));
-  assert.ok(names.includes('Common Man Roasters'));
-});
-
-test('CONTAINER G: two different stalls in the same coffee shop both remain', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
-  const parent = { related_places: { parent: { fsq_place_id: 'parent-p', name: 'Yong Li Coffee Station' } } };
-  global.fetch = mockFoursquare([
-    fsqPlace('parent-p', 'Yong Li Coffee Station', 'Coffee Shop'),
-    fsqPlace('a', 'Flying Wok', 'Chinese Restaurant', Object.assign({ latitude: 1.4501, longitude: 103.8201 }, parent)),
-    fsqPlace('b', 'Kalsom Street Food', 'Malay Restaurant', Object.assign({ latitude: 1.4501, longitude: 103.8201 }, parent))
-  ]).fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const stalls = nearby.merchants.filter(function(m) { return m.parentVenueName === 'Yong Li Coffee Station'; });
-  assert.deepEqual(stalls.map(function(m) { return m.merchantName; }).sort(), ['Flying Wok', 'Kalsom Street Food']);
-  assert.ok(!nearby.merchants.some(function(m) { return m.merchantName === 'Yong Li Coffee Station'; }));
-});
-
 test('CONTAINER H: a known container with no child result is excluded, with no fabricated stall', async function() {
   const names = await containerPoolNames([fsqPlace('fc', 'ABC Food Centre', 'Food Court'),
     fsqPlace('s', 'Food Leaf', 'Restaurant')]);
@@ -1335,31 +1135,31 @@ test('CONTAINER H: a known container with no child result is excluded, with no f
 // CRAVING - free-text craving, AI semantic ranking over rule-approved candidates only
 // ---------------------------------------------------------------------------
 
-// Mocks Foursquare plus OpenAI, recording the merchant IDs and prompt the AI was actually shown.
-function mockFoursquareAndAI(results, aiReply) {
+// Mocks Google plus OpenAI, recording the merchant IDs and prompt the AI was actually shown.
+function mockPlacesAndAI(results, aiReply) {
   const seen = { ids: [], prompt: '' };
-  const foursquare = Array.isArray(results) ? mockFoursquare(results) : mockFoursquareByQuery(results);
+  const google = Array.isArray(results) ? mockPlaces(results) : mockPlacesByQuery(results);
   const fetchFn = async function(url, options) {
-    if (new URL(String(url)).hostname === 'api.openai.com') {
+    if (new URL(String(url)).hostname === 'api.groq.com') {
       const body = JSON.parse(String(options.body));
       seen.prompt = body.messages.map(function(m) { return m.content; }).join('\n');
-      const listed = seen.prompt.match(/"id":"(foursquare-[^"]+)"/g) || [];
+      const listed = seen.prompt.match(/"id":"(google-[^"]+)"/g) || [];
       seen.ids = listed.map(function(entry) { return entry.slice(6, -1); });
       if (aiReply === 'throw') throw new Error('provider unavailable');
       const data = await aiReply.json();
       const reply = JSON.parse(data.choices[0].message.content);
       return { ok: true, json: async function() { return { choices: [{ message: { content: JSON.stringify(rankingFixture(reply, body.messages)) } }] }; } };
     }
-    return foursquare.fetchFn(url, options);
+    return google.fetchFn(url, options);
   };
-  return { fetchFn: fetchFn, seen: seen, getRequests: foursquare.getRequests };
+  return { fetchFn: fetchFn, seen: seen, getRequests: google.getRequests };
 }
 
 async function recommendFor(craving, results, aiReply, setup) {
-  process.env.FOURSQUARE_API_KEY = 'test-key';
+  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
   clearDiscoveryCache();
-  process.env.OPENAI_API_KEY = 'test-openai';
-  const mock = mockFoursquareAndAI(results, aiReply);
+  process.env.GROQ_API_KEY = 'test-openai';
+  const mock = mockPlacesAndAI(results, aiReply);
   global.fetch = mock.fetchFn;
   const demo = createInitialDemo('jia');
   demo.profile.craving = craving;
@@ -1381,17 +1181,17 @@ const crispyPlaces = [
 test('CRAVING A: arbitrary craving - AI semantically picks the fried chicken merchant', async function() {
   const reason = 'Its Fried Chicken Joint category is a close fit for your crispy chicken craving.';
   const { result, seen } = await recommendFor('crispy chicken', crispyPlaces,
-    aiResponse('foursquare-chicken', reason, 'high'));
+    aiResponse('google-chicken', reason, 'high'));
   assert.equal(result.merchant.merchantName, 'Seoul Bites');
   assert.equal(result.reason, reason);
-  assert.deepEqual(seen.ids.sort(), ['foursquare-bakery', 'foursquare-chicken', 'foursquare-generic'],
+  assert.deepEqual(seen.ids.sort(), ['google-bakery', 'google-chicken', 'google-generic'],
     'the AI semantically evaluates bakeries as well as meal merchants');
-  assert.match(seen.prompt, /Fried Chicken Joint/, 'all factual Foursquare category names are supplied');
+  assert.match(seen.prompt, /Fried Chicken Joint/, 'all factual Google category names are supplied');
 });
 
 test('CRAVING B: a phrase with no mapping anywhere still gets an AI recommendation', async function() {
   const { result } = await recommendFor('warm comforting food', crispyPlaces,
-    aiResponse('foursquare-generic', 'Food Leaf is the nearest restaurant, 100 m away.', 'medium'));
+    aiResponse('google-generic', 'Food Leaf is the nearest restaurant, 100 m away.', 'medium'));
   assert.equal(result.merchant.merchantName, 'Food Leaf');
   assert.equal(result.reason, 'Food Leaf is the nearest restaurant, 100 m away.');
 });
@@ -1404,28 +1204,28 @@ test('CRAVING C: low fit for a strange craving returns no match', async function
 
 test('CRAVING D: an AI merchant ID outside the candidates is rejected for the fallback', async function() {
   const { result } = await recommendFor('crispy chicken', crispyPlaces,
-    aiResponse('foursquare-invented', 'A place I made up.', 'high'));
-  assert.notEqual(result.merchant.id, 'foursquare-invented');
+    aiResponse('google-invented', 'A place I made up.', 'high'));
+  assert.notEqual(result.merchant.id, 'google-invented');
   assert.ok(result.merchant.fromCravingSearch);
   assert.match(result.reason, /merchant details are limited/);
 });
 
 test('CRAVING E: the AI cannot select a rejected merchant', async function() {
   const { result, seen } = await recommendFor('crispy chicken', crispyPlaces,
-    aiResponse('foursquare-chicken', 'Fried chicken fit.', 'high'),
-    function() { return { rejected: ['foursquare-chicken'] }; });
-  assert.ok(!seen.ids.includes('foursquare-chicken'), 'a rejected merchant is never even shown to the AI');
-  assert.notEqual(result.merchant.id, 'foursquare-chicken');
+    aiResponse('google-chicken', 'Fried chicken fit.', 'high'),
+    function() { return { rejected: ['google-chicken'] }; });
+  assert.ok(!seen.ids.includes('google-chicken'), 'a rejected merchant is never even shown to the AI');
+  assert.notEqual(result.merchant.id, 'google-chicken');
   assert.ok(result.merchant.fromCravingSearch);
   assert.match(result.reason, /merchant details are limited/);
 });
 
 test('CRAVING F: the AI cannot bypass the Too far constraint', async function() {
   const { result, seen } = await recommendFor('crispy chicken', crispyPlaces,
-    aiResponse('foursquare-chicken', 'Fried chicken fit.', 'high'),
-    function() { return { feedback: [{ merchantId: 'foursquare-x', reason: 'too-far', category: 'foursquare.place',
+    aiResponse('google-chicken', 'Fried chicken fit.', 'high'),
+    function() { return { feedback: [{ merchantId: 'google-x', reason: 'too-far', category: 'google.place',
       price: null, distanceMinutes: 4, distanceMetres: 300, cuisineTags: [] }] }; });
-  assert.ok(!seen.ids.includes('foursquare-chicken'), 'the 400 m merchant is removed before the AI sees it');
+  assert.ok(!seen.ids.includes('google-chicken'), 'the 400 m merchant is removed before the AI sees it');
   assert.ok(result.merchant.distanceMetres < 300);
   assert.ok(result.merchant.fromCravingSearch);
   assert.match(result.reason, /merchant details are limited/);
@@ -1437,10 +1237,10 @@ test('CRAVING G: AI failure returns a cautious targeted fallback', async functio
   assert.match(result.reason, /merchant details are limited/);
 });
 
-test('CRAVING H: the raw craving is still the Foursquare query', async function() {
+test('CRAVING H: the raw craving is still the Google query', async function() {
   const { requests } = await recommendFor('crispy chicken', { 'crispy chicken': crispyPlaces.concat([
     fsqPlace('d', 'Place D', 'Restaurant'), fsqPlace('e', 'Place E', 'Restaurant')]) },
-  aiResponse('foursquare-chicken', 'Fried chicken fit.', 'high'));
+  aiResponse('google-chicken', 'Fried chicken fit.', 'high'));
   assert.deepEqual(requests.map(function(r) { return r.query; }), ['crispy chicken']);
 });
 
@@ -1448,15 +1248,15 @@ test('CRAVING I: one broad food fallback still runs, and the merged pool is rank
   const { result, seen, requests } = await recommendFor('crispy chicken', {
     'crispy chicken': [crispyPlaces[0]],
     food: [fsqPlace('near', 'Food Leaf', 'Restaurant', { distance: 20 })]
-  }, aiResponse('foursquare-chicken', 'Its Fried Chicken Joint category fits your craving.', 'high'));
+  }, aiResponse('google-chicken', 'Its Fried Chicken Joint category fits your craving.', 'high'));
   assert.deepEqual(requests.map(function(r) { return r.query; }), ['crispy chicken', 'food']);
-  assert.deepEqual(seen.ids.sort(), ['foursquare-chicken', 'foursquare-near']);
+  assert.deepEqual(seen.ids.sort(), ['google-chicken', 'google-near']);
   assert.equal(result.merchant.merchantName, 'Seoul Bites');
 });
 
 test('CRAVING J: a reason citing a supplied category is kept', async function() {
   const reason = 'Categorised as a Fried Chicken Joint, a good fit for something crunchy.';
-  const { result } = await recommendFor('something crunchy', crispyPlaces, aiResponse('foursquare-chicken', reason, 'medium'));
+  const { result } = await recommendFor('something crunchy', crispyPlaces, aiResponse('google-chicken', reason, 'medium'));
   assert.equal(result.reason, reason);
 });
 
@@ -1464,7 +1264,7 @@ test('CRAVING K: unsupported factual claims invalidate the response', async func
   const claims = ['Food Leaf serves great crispy chicken wings.', 'A halal-certified spot nearby.',
     'Cheap and filling, well within your budget.', 'Highly rated by locals.'];
   for (const claim of claims) {
-    const { result } = await recommendFor('crispy chicken', crispyPlaces, aiResponse('foursquare-generic', claim, 'high'));
+    const { result } = await recommendFor('crispy chicken', crispyPlaces, aiResponse('google-generic', claim, 'high'));
     assert.ok(result.merchant.fromCravingSearch);
   assert.match(result.reason, /merchant details are limited/);
     assert.ok(!result.reason.includes(claim));

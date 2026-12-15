@@ -38,7 +38,6 @@ const place = (id, name, metres = 300, type = 'restaurant') => ({ id, displayNam
 const chat = value => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(value) } }] }) });
 function mock(options = {}) {
   process.env.GOOGLE_PLACES_API_KEY = 'mock'; process.env.GROQ_API_KEY = 'mock';
-  if (options.alternate) process.env.FOURSQUARE_API_KEY = 'mock';
   const calls = { discovery: [], ranking: [], continuationIntent: [] };
   let continued = false;
   global.fetch = async (url, init) => {
@@ -55,20 +54,13 @@ function mock(options = {}) {
       calls.ranking.push(body);
       if ((options.aiFailAfterFirst && calls.ranking.length > 1) || (options.aiFailAtThird && calls.ranking.length > 2)) return { ok: false, status: 429, json: async () => ({}) };
       const listed = JSON.parse(body.messages[1].content.split('Eligible merchants:\n')[1].split('\n\nOutput:')[0]);
-      const suitable = options.suitableIds || ['google-a', 'google-b', 'google-new', 'foursquare-new'];
+      const suitable = options.suitableIds || ['google-a', 'google-b', 'google-new'];
       const chosen = listed.find(m => suitable.includes(m.id));
       const craving = !body.messages[1].content.includes('Specific craving: none');
       const mood = !body.messages[1].content.includes('Food mood today: Anything');
       return chat({ merchantId: chosen ? chosen.id : null, cravingFit: craving ? chosen ? 'medium' : 'low' : 'not_applicable',
         moodFit: mood ? chosen ? 'medium' : 'low' : 'not_applicable', overallFit: chosen ? 'medium' : 'low',
         reason: chosen ? 'The supplied name suggests a food fit.' : 'The supplied facts conflict with the active food request.' });
-    }
-    if (String(url).includes('places-api.foursquare')) {
-      const query = new URL(url).searchParams.get('query');
-      calls.discovery.push({ provider: 'foursquare', query }); continued = true;
-      const results = (options.fresh || [place('new', 'New Food Match')]).map(m => ({ fsq_place_id: m.id, name: m.displayName.text,
-        categories: [{ name: 'Restaurant' }], latitude: m.location.latitude, longitude: m.location.longitude }));
-      return { ok: true, json: async () => ({ results }) };
     }
     if (String(url).includes('places.googleapis')) {
       const broad = String(url).endsWith(':searchNearby');
@@ -112,8 +104,8 @@ for (const [mood, craving, query, names] of [
     assert.ok(request.includes('Food mood today: ' + (mood === 'any' ? 'Anything' : mood[0].toUpperCase() + mood.slice(1))));
   });
 }
-for (const alternate of [false, true]) {
-  test('explicit cached-pool no-match continues once via ' + (alternate ? 'next provider' : 'alternative query'), async () => {
+for (const alternate of [false]) {
+  test('explicit cached-pool no-match continues once via alternative query', async () => {
     const calls = mock({ alternate, query: 'bread', alternativeQuery: 'bread food',
       initial: [place('a', 'First Bakery', 300, 'bakery'), place('conflict', 'Mala Kitchen', 50, 'chinese_restaurant')] });
     const v = visitor(); const first = await start(v, { moodCuisine: 'bread' }); const count = calls.discovery.length;
@@ -278,4 +270,13 @@ test('new continuation targets reach ranking even when cached targets exceed the
   await reject(v, first); assert.equal(merchantId(await v.request('/smart-match/result')), 'google-new');
   const listed = JSON.parse(calls.ranking.at(-1).messages[1].content.split('Eligible merchants:\n')[1].split('\n\nOutput:')[0]);
   assert.equal(listed.length, 12); assert.ok(listed.some(m => m.id === 'google-new'));
+});
+test('a stale FOURSQUARE_API_KEY never adds a second provider to a continuation', async () => {
+  const calls = mock({ query: 'bread', alternativeQuery: 'bread food',
+    initial: [place('a', 'First Bakery', 300, 'bakery'), place('conflict', 'Mala Kitchen', 50, 'chinese_restaurant')] });
+  process.env.FOURSQUARE_API_KEY = 'stale-key-from-an-old-env';
+  const v = visitor(); const first = await start(v, { moodCuisine: 'bread' });
+  await reject(v, first); await v.request('/smart-match/result');
+  assert.ok(calls.discovery.every(d => d.provider === 'google'), 'every discovery request goes to Google');
+  assert.equal(calls.continuationIntent.length, 1, 'the continuation uses one Groq alternative phrasing');
 });

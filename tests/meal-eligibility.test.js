@@ -1,7 +1,7 @@
 const rankingFixture = require('./ranking-fixture');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createInitialDemo, getNearbyMerchants, getSmartRecommendation, isMealMerchant, clearDiscoveryCache, clearSearchIntentCache, resetMerchantCampaigns } = require('../app');
+const { createInitialDemo, getNearbyMerchants, getSmartRecommendation, isMealMerchant, classifyMealEligibility, clearDiscoveryCache, clearSearchIntentCache, resetMerchantCampaigns } = require('../app');
 
 // Meal-merchant eligibility: Smart Match recommends a proper meal, so a place whose PRIMARY provider
 // type/category is coffee, tea, drinks, bakery, dessert or snacks never reaches ranking. Decided from
@@ -229,35 +229,30 @@ test('MEAL rules fallback: without AI keys a nearer cafe still never wins', asyn
   assert.equal(result.merchant.id, 'google-meal');
 });
 
-// --- Foursquare fallback ------------------------------------------------------------------------
+// --- Legacy Foursquare-sourced merchants --------------------------------------------------------
+// Foursquare is no longer queried, but merchants saved in older sessions, transactions and snapshots
+// keep source 'FOURSQUARE' and their category names. They must still classify the same way.
 
-function fsq(id, name, categories, extra) {
-  return Object.assign({ fsq_place_id: id, name: name, latitude: 1.3005, longitude: 103.8556, distance: 60,
-    categories: categories.map(function(c) { return { name: c }; }),
-    location: { formatted_address: '1 Example Road, Singapore' } }, extra || {});
+function legacyFsq(id, categoryNames) {
+  return { id: 'foursquare-' + id, merchantId: 'foursquare-' + id, source: 'FOURSQUARE',
+    category: 'foursquare.place', categoryNames: categoryNames };
 }
 
-test('MEAL FSQ: cafes/bakeries excluded, restaurants and stalls inside containers kept, containers excluded', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-fsq';
-  global.fetch = async function() {
-    return { ok: true, json: async function() { return { results: [
-      fsq('cafe', 'Corner Cafe', ['Café']),
-      fsq('coffee', 'Bean There', ['Coffee Shop']),
-      fsq('bakery', 'Morning Bakes', ['Bakery']),
-      fsq('tea', 'Tea Time', ['Bubble Tea Shop']),
-      fsq('mixed', 'Cafe Restaurant', ['Café', 'Restaurant']),
-      fsq('rest', 'Rice House', ['Chinese Restaurant', 'Café']),
-      fsq('stall', 'Stall Noodles', ['Noodle Restaurant'], { related_places: { parent: { fsq_place_id: 'court', name: 'Big Food Court' } } }),
-      fsq('court', 'Big Food Court', ['Food Court'])
-    ] }; } };
-  };
-  const demo = createInitialDemo('jia');
-  const nearby = await getNearbyMerchants(ORIGIN, 'jia', '', 10);
-  const meal = nearby.merchants.filter(isMealMerchant).map(function(m) { return m.id; }).sort();
+test('MEAL FSQ legacy: saved Foursquare merchants keep their category-based meal classification', function() {
+  const merchants = [
+    legacyFsq('cafe', ['Café']),
+    legacyFsq('coffee', ['Coffee Shop']),
+    legacyFsq('bakery', ['Bakery']),
+    legacyFsq('tea', ['Bubble Tea Shop']),
+    legacyFsq('mixed', ['Café', 'Restaurant']),
+    legacyFsq('rest', ['Chinese Restaurant', 'Café']),
+    legacyFsq('stall', ['Noodle Restaurant']),
+    legacyFsq('none', [])
+  ];
+  const meal = merchants.filter(isMealMerchant).map(function(m) { return m.id; }).sort();
   assert.deepEqual(meal, ['foursquare-bakery', 'foursquare-rest', 'foursquare-stall'], 'primary category decides');
-  assert.ok(!nearby.merchants.some(function(m) { return m.id === 'foursquare-court'; }), 'container removed at discovery');
-  const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], [], demo, []);
-  assert.ok(['foursquare-bakery', 'foursquare-rest', 'foursquare-stall'].includes(result.merchant.id));
+  assert.equal(classifyMealEligibility(legacyFsq('none', [])), 'UNCERTAIN', 'no category stays uncertain');
+  assert.equal(classifyMealEligibility(legacyFsq('cafe', ['Café'])), 'NON_MEAL');
 });
 
 test('MEAL curated demo merchants all remain meal merchants', async function() {

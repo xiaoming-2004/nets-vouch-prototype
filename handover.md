@@ -1,3 +1,5 @@
+> **Provider note (current `main`):** the live providers are now Google Places (discovery), Groq (ranking and craving interpretation) and Upstash Redis (deployed sessions), with curated local merchants and deterministic rules as fallbacks. Foursquare, OpenAI and Tavily sections below describe an older or later application version and are historical: the code no longer calls them, `FOURSQUARE_API_KEY`, `PLACES_PROVIDER`, `OPENAI_API_KEY` and `OPENAI_RANKING_MODEL` are ignored, and `/health` returns a basic status without contacting any provider. Merchants and sessions saved with source `FOURSQUARE` (`foursquare-<id>`) are still read for compatibility.
+
 # NETS Vouch AI — Engineering Handover
 
 _Last updated: 1 Oct 2026. Written from the code at `main` @ `33046c4` ("fix: make hourly chart horizontally scrollable") plus the uncommitted truthfulness/correctness repairs described in section 16. **If this document and the code disagree, the code wins** — then fix this document._

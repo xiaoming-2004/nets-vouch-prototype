@@ -62,10 +62,10 @@ function placesAt(origin, count, prefix) {
   return places;
 }
 
-// Routes Google Nearby/Text Search, Foursquare and OpenAI calls. Each Google handler is either an
+// Routes Google Nearby/Text Search and Groq calls. Any other host is recorded in calls.other. Each Google handler is either an
 // array of places, a function(body) -> places, or { status } for an HTTP failure.
 function mockProviders(options) {
-  const calls = { nearby: [], text: [], foursquare: 0, openai: [] };
+  const calls = { nearby: [], text: [], other: [], groq: [] };
   const respond = function(handler, body) {
     if (handler && handler.status) return { ok: false, status: handler.status };
     if (handler && handler.malformed) return { ok: true, status: 200, json: async function() { return { places: 'bad' }; } };
@@ -84,27 +84,18 @@ function mockProviders(options) {
       calls.text.push({ body: body, headers: init.headers });
       return respond(options.text, body);
     }
-    if (new URL(target).hostname === 'places-api.foursquare.com') {
-      calls.foursquare += 1;
-      const results = options.foursquare || [];
-      return { ok: true, status: 200, json: async function() { return { results: results }; } };
-    }
-    if (target.startsWith('https://api.openai.com/')) {
+    if (target.startsWith('https://api.groq.com/')) {
       const body = JSON.parse(init.body);
-      calls.openai.push(body);
-      if (!options.openai) return { ok: false, status: 500 };
+      calls.groq.push(body);
+      if (!options.groq) return { ok: false, status: 500 };
       return { ok: true, json: async function() {
-        return { choices: [{ message: { content: JSON.stringify(rankingFixture(options.openai, body.messages)) } }] };
+        return { choices: [{ message: { content: JSON.stringify(rankingFixture(options.groq, body.messages)) } }] };
       } };
     }
+    calls.other.push(target);
     return { ok: false, status: 404 };
   };
   return calls;
-}
-
-function fsqResult(id, name) {
-  return { fsq_place_id: id, name: name, latitude: 1.4430, longitude: 103.7855, distance: 30,
-    categories: [{ name: 'Restaurant' }], location: { formatted_address: 'Woodlands, Singapore' } };
 }
 
 function visitor() {
@@ -153,7 +144,7 @@ test('GOOGLE B: a craving goes to Text Search as the raw textQuery - no dictiona
   assert.equal(calls.text[0].body.rankPreference, 'RELEVANCE');
   assert.equal(calls.text[0].body.pageSize, 20);
   assert.equal(calls.nearby.length, 0, 'enough usable candidates - no Nearby fallback');
-  assert.equal(calls.foursquare, 0);
+  assert.equal(calls.other.length, 0);
 });
 
 test('GOOGLE C: Text Search location bias uses the current session browser coordinates', async function() {
@@ -180,20 +171,20 @@ test('GOOGLE D: returned coordinates produce a locally calculated distanceMetres
 });
 
 test('GOOGLE E: a Text Search result beyond the walking limit is excluded before AI ranking', async function() {
-  process.env.OPENAI_API_KEY = 'test-openai';
+  process.env.GROQ_API_KEY = 'test-groq';
   const far = googlePlace('far', 'Chix Hot Chicken', { primaryType: 'chicken_restaurant',
     location: { latitude: BUGIS.latitude + 975 / METRES_PER_DEGREE_LAT, longitude: BUGIS.longitude } });
   const near = placesAt(BUGIS, 5, 'near');
   const calls = mockProviders({ text: [far].concat(near),
-    openai: { merchantId: 'google-far', relevance: 'high', budgetFit: 'unknown', reason: 'Hot chicken.' } });
+    groq: { merchantId: 'google-far', relevance: 'high', budgetFit: 'unknown', reason: 'Hot chicken.' } });
   const demo = createInitialDemo('jia');
   demo.profile.craving = 'spicy chicken';
   demo.profile.maxDistanceMinutes = 5; // 400 m
   const nearby = await getNearbyMerchants(BUGIS, 'jia', 'spicy chicken', 5);
   assert.ok(nearby.merchants.some(function(m) { return m.id === 'google-far'; }), 'discovery keeps the raw pool');
   const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], [], demo, []);
-  assert.equal(calls.openai.length, 1);
-  assert.ok(!JSON.stringify(calls.openai[0]).includes('google-far'), 'the AI never sees the 975 m merchant');
+  assert.equal(calls.groq.length, 1);
+  assert.ok(!JSON.stringify(calls.groq[0]).includes('google-far'), 'the AI never sees the 975 m merchant');
   assert.notEqual(result.merchant.id, 'google-far');
   assert.ok(result.merchant.distanceMetres <= 400);
   assert.equal(result.selectionSource, 'FALLBACK');
@@ -250,7 +241,7 @@ test('GOOGLE I: fewer than 5 usable Text Search merchants triggers exactly one N
   const nearby = await getNearbyMerchants(RP, 'jia', 'spicy chicken', 10);
   assert.equal(calls.text.length, 1);
   assert.equal(calls.nearby.length, 1, 'the out-of-range result does not count as usable');
-  assert.equal(calls.foursquare, 0);
+  assert.equal(calls.other.length, 0);
   assert.equal(nearby.merchants.length, 2 + 1 + 6);
 });
 
@@ -263,77 +254,67 @@ test('GOOGLE J: the same place from Text and Nearby Search becomes one merchant'
   assert.equal(merchants.length, 4);
 });
 
-test('GOOGLE K: a Google HTTP failure, timeout-style error or malformed response falls back to Foursquare', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-fsq-key';
-  let calls = mockProviders({ nearby: { status: 500 }, foursquare: [fsqResult('f1', 'Fallback Stall')] });
+test('GOOGLE K: a Google HTTP failure, timeout-style error or malformed response falls back to the demo merchants', async function() {
+  let calls = mockProviders({ nearby: { status: 500 } });
   let nearby = await getNearbyMerchants(RP, 'jia', '', 10);
-  assert.equal(nearby.source, 'foursquare');
-  assert.equal(calls.foursquare, 1);
-  assert.equal(nearby.merchants[0].source, 'FOURSQUARE');
+  assert.equal(nearby.source, 'local-fallback');
+  assert.equal(nearby.demoFallback, true);
+  assert.equal(calls.other.length, 0, 'no other provider is ever contacted');
 
   clearDiscoveryCache();
-  calls = mockProviders({ nearby: { malformed: true }, foursquare: [fsqResult('f1', 'Fallback Stall')] });
-  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'foursquare');
+  calls = mockProviders({ nearby: { malformed: true } });
+  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'local-fallback');
 
   clearDiscoveryCache();
-  calls = mockProviders({ text: { status: 403 }, foursquare: [fsqResult('f1', 'Fallback Stall')] });
+  calls = mockProviders({ text: { status: 403 } });
   nearby = await getNearbyMerchants(RP, 'jia', 'spicy chicken', 10);
-  assert.equal(nearby.source, 'foursquare');
-  assert.equal(calls.nearby.length, 0, 'a failed Text Search goes straight to the fallback provider');
+  assert.equal(nearby.source, 'local-fallback');
+  assert.equal(calls.nearby.length, 0, 'a failed Text Search does not trigger a Nearby Search');
 
   clearDiscoveryCache();
+  const seen = [];
   global.fetch = async function(url) {
+    seen.push(String(url));
     if (String(url).startsWith('https://places.googleapis.com/')) throw new Error('network down');
-    return { ok: true, status: 200, json: async function() { return { results: [fsqResult('f1', 'Fallback Stall')] }; } };
+    return { ok: true, status: 200, json: async function() { return {}; } };
   };
-  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'foursquare');
+  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'local-fallback');
+  assert.ok(seen.every(function(u) { return u.startsWith('https://places.googleapis.com/'); }));
 });
 
-test('GOOGLE K2: zero usable Google merchants falls back to Foursquare', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-fsq-key';
-  const calls = mockProviders({ nearby: [], foursquare: [fsqResult('f1', 'Fallback Stall')] });
-  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'foursquare');
+test('GOOGLE K2: zero usable Google merchants falls back to the demo merchants', async function() {
+  const calls = mockProviders({ nearby: [] });
+  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'local-fallback');
   assert.equal(calls.nearby.length, 1);
+  assert.equal(calls.other.length, 0);
 });
 
-test('GOOGLE L: no Google key falls back to Foursquare without calling Google', async function() {
+test('GOOGLE L: no Google key uses the demo merchants without calling any provider', async function() {
   delete process.env.GOOGLE_PLACES_API_KEY;
-  process.env.FOURSQUARE_API_KEY = 'test-fsq-key';
-  const calls = mockProviders({ foursquare: [fsqResult('f1', 'Fallback Stall')] });
+  const calls = mockProviders({});
   const nearby = await getNearbyMerchants(RP, 'jia', '', 10);
-  assert.equal(nearby.source, 'foursquare');
-  assert.equal(calls.nearby.length + calls.text.length, 0);
+  assert.equal(nearby.source, 'local-fallback');
+  assert.equal(calls.nearby.length + calls.text.length + calls.other.length, 0);
 });
 
-test('GOOGLE M: a successful Google discovery never calls Foursquare', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-fsq-key';
-  const calls = mockProviders({ nearby: placesAt(RP, 3), text: placesAt(RP, 6), foursquare: [fsqResult('f1', 'X')] });
+test('GOOGLE M: a successful Google discovery contacts only Google', async function() {
+  const calls = mockProviders({ nearby: placesAt(RP, 3), text: placesAt(RP, 6) });
   await getNearbyMerchants(RP, 'jia', '', 10);
   await getNearbyMerchants(RP, 'jia', 'sushi', 10);
-  assert.equal(calls.foursquare, 0);
+  assert.equal(calls.other.length, 0);
 });
 
-test('GOOGLE M2: PLACES_PROVIDER=foursquare makes Foursquare primary with Google as fallback', async function() {
+test('GOOGLE M2: legacy PLACES_PROVIDER and FOURSQUARE_API_KEY settings are ignored', async function() {
   process.env.PLACES_PROVIDER = 'foursquare';
-  process.env.FOURSQUARE_API_KEY = 'test-fsq-key';
-  let calls = mockProviders({ nearby: placesAt(RP, 3), foursquare: [fsqResult('f1', 'Primary Stall')] });
-  assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'foursquare');
-  assert.equal(calls.nearby.length, 0);
-  clearDiscoveryCache();
-  delete process.env.FOURSQUARE_API_KEY;
-  calls = mockProviders({ nearby: placesAt(RP, 3) });
+  process.env.FOURSQUARE_API_KEY = 'stale-key-from-an-old-env';
+  const calls = mockProviders({ nearby: placesAt(RP, 3) });
   assert.equal((await getNearbyMerchants(RP, 'jia', '', 10)).source, 'google');
+  assert.equal(calls.nearby.length, 1);
+  assert.equal(calls.other.length, 0, 'a stale Foursquare setting must never cause a Foursquare request');
 });
 
-test('GOOGLE N: Google and Foursquare both failing uses the explicit demo fallback', async function() {
-  process.env.FOURSQUARE_API_KEY = 'test-fsq-key';
+test('GOOGLE N: Google failing uses the explicit demo fallback', async function() {
   mockProviders({ nearby: { status: 500 } });
-  global.fetch = (function(inner) {
-    return async function(url, init) {
-      if (new URL(String(url)).hostname === 'places-api.foursquare.com') return { ok: false, status: 503 };
-      return inner(url, init);
-    };
-  })(global.fetch);
   const nearby = await getNearbyMerchants(BUGIS, 'jia', '', 10);
   assert.equal(nearby.source, 'local-fallback');
   assert.equal(nearby.demoFallback, true);

@@ -13,27 +13,23 @@ const origin = { latitude: 1.3, longitude: 103.85 };
 const profile = (extra = {}) => ({ ...createInitialDemo('jia').profile, ...extra });
 const googlePlace = (id, name, type, metres) => ({ id, displayName: { text: name }, primaryType: type,
   types: [type, 'food'], location: { latitude: origin.latitude + metres / 111195, longitude: origin.longitude } });
-const fsqPlace = (id, name, category, metres) => ({ fsq_place_id: id, name, categories: [{ name: category }],
-  latitude: origin.latitude + metres / 111195, longitude: origin.longitude, distance: metres });
 const chat = value => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(value) } }] }) });
 const pick = (id, cravingFit, moodFit, overallFit = 'medium', reason = 'Found in the targeted food search; details are limited.') =>
   ({ merchantId: id, cravingFit, moodFit, overallFit, reason });
 async function discover(p, provider = 'google', options = {}) {
-  process.env.PLACES_PROVIDER = provider;
-  process.env[provider === 'google' ? 'GOOGLE_PLACES_API_KEY' : 'FOURSQUARE_API_KEY'] = 'mock';
+  process.env.GOOGLE_PLACES_API_KEY = 'mock';
   const queries = [];
   global.fetch = async (url, init) => {
     const body = init && init.body ? JSON.parse(init.body) : {};
     if (String(url).includes('groq')) return options.intent ? chat(options.intent) : { ok: false, status: 500 };
-    const broad = provider === 'google' ? String(url).endsWith(':searchNearby') : new URL(url).searchParams.get('query') === 'food';
-    queries.push(broad ? 'nearby' : provider === 'google' ? body.textQuery : new URL(url).searchParams.get('query'));
+    const broad = String(url).endsWith(':searchNearby');
+    queries.push(broad ? 'nearby' : body.textQuery);
     const places = broad ? [googlePlace('broad', 'Mala Corner', 'chinese_restaurant', 20)] :
       options.empty ? [] : [googlePlace('target', 'Neutral Eatery', 'restaurant', 500)];
-    if (provider === 'google') return { ok: true, json: async () => ({ places }) };
-    return { ok: true, json: async () => ({ results: places.map(m => fsqPlace(m.id, m.displayName.text, m.id === 'broad' ? 'Chinese Restaurant' : 'Restaurant', m.id === 'broad' ? 20 : 500)) }) };
+    return { ok: true, json: async () => ({ places }) };
   };
   const nearby = await getNearbyMerchants(origin, 'jia', p.craving, p.maxDistanceMinutes, p.dietaryPreference, p.moodCuisine);
-  keys.filter(k => /PLACES|FOURSQUARE/.test(k)).forEach(k => delete process.env[k]);
+  delete process.env.GOOGLE_PLACES_API_KEY;
   return { pool: nearby.merchants, queries };
 }
 async function rank(pool, p, response) {
@@ -49,7 +45,7 @@ async function rank(pool, p, response) {
   return { result, calls };
 }
 
-for (const provider of ['google', 'foursquare']) {
+for (const provider of ['google']) {
   for (const mood of ['rice', 'noodles', 'pasta', 'soup', 'bread']) {
     test(`${provider}: ${mood} generic targeted result beats unrelated broad result, including AI failure`, async () => {
       const p = profile({ moodCuisine: mood });

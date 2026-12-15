@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, createInitialDemo, getNearbyMerchants, getSmartRecommendation, clearDiscoveryCache, resetMerchantCampaigns, safeAIReason, getMatchReasons } = require('../app');
 
-// Final Smart Match ranking: Groq primary -> OpenAI fallback -> deterministic rules. Candidates are
+// Final Smart Match ranking: Groq -> deterministic rules. Candidates are
 // prepared by mocked Google discovery (so they are real normalised, campaign-registered merchants);
 // ranking itself must never reach discovery, Tavily or any other host.
 const originalFetch = global.fetch;
@@ -59,10 +59,10 @@ function chatReply(content) {
   return { ok: true, status: 200, json: async function() { return { choices: [{ message: { content: content } }] }; } };
 }
 
-// replies: { groq, openai } each a ranking object, a raw string, a function(prompt, body), or
+// replies: { groq } a ranking object, a raw string, a function(prompt, body), or
 // { status } for an HTTP failure. Every other host is counted as an illegal ranking-time call.
 function mockRankers(replies) {
-  const calls = { groq: [], openai: [], other: [] };
+  const calls = { groq: [], other: [] };
   const answer = function(reply, body) {
     const prompt = body.messages.map(function(m) { return m.content; }).join('\n');
     const value = typeof reply === 'function' ? reply(prompt, body) : reply;
@@ -73,7 +73,6 @@ function mockRankers(replies) {
     const host = new URL(String(url)).hostname;
     const body = init && init.body ? JSON.parse(init.body) : {};
     if (host === 'api.groq.com') { calls.groq.push(body); return answer(replies.groq || { status: 500 }, body); }
-    if (host === 'api.openai.com') { calls.openai.push(body); return answer(replies.openai || { status: 500 }, body); }
     calls.other.push(host);
     return { ok: false, status: 404 };
   };
@@ -100,16 +99,14 @@ async function rank(merchants, craving, extra) {
 const chixPick = { merchantId: 'google-chix', relevance: 'high', budgetFit: 'unknown',
   reason: 'Its Chicken Restaurant category fits your spicy crispy chicken craving.' };
 
-test('RANK A/I: Groq succeeds -> Groq recommendation used, OpenAI never called, no other hosts', async function() {
+test('RANK A/I: Groq succeeds -> Groq recommendation used, no other hosts', async function() {
   const merchants = await discover(chickenPlaces, 'spicy crispy chicken');
   process.env.GROQ_API_KEY = 'test-groq';
-  process.env.OPENAI_API_KEY = 'test-openai';
-  const calls = mockRankers({ groq: chixPick, openai: chixPick });
+  const calls = mockRankers({ groq: chixPick });
   const result = await rank(merchants, 'spicy crispy chicken');
   assert.equal(result.merchant.id, 'google-chix');
   assert.equal(result.reason, chixPick.reason);
   assert.equal(calls.groq.length, 1);
-  assert.equal(calls.openai.length, 0, 'OpenAI is never called when Groq returns a valid ranking');
   assert.deepEqual(calls.other, [], 'ranking makes no discovery, Tavily or other calls');
   assert.equal(calls.groq[0].model, 'openai/gpt-oss-20b');
   assert.equal(calls.groq[0].response_format.type, 'json_schema');
@@ -124,15 +121,15 @@ test('RANK I2: GROQ_RANKING_MODEL overrides the Groq ranking model', async funct
   assert.equal(calls.groq[0].model, 'custom-groq-model');
 });
 
-test('RANK B: no Groq key -> OpenAI ranks the candidates', async function() {
+test('RANK B: a stale OPENAI_API_KEY is ignored - with no Groq key no ranking call is made at all', async function() {
   const merchants = await discover(chickenPlaces);
-  process.env.OPENAI_API_KEY = 'test-openai';
-  const calls = mockRankers({ groq: chixPick, openai: chixPick });
+  process.env.OPENAI_API_KEY = 'stale-key-from-an-old-env';
+  process.env.OPENAI_RANKING_MODEL = 'gpt-4o-mini';
+  const calls = mockRankers({ groq: chixPick });
   const result = await rank(merchants, 'spicy crispy chicken');
-  assert.equal(result.merchant.id, 'google-chix');
   assert.equal(calls.groq.length, 0);
-  assert.equal(calls.openai.length, 1);
-  assert.equal(calls.openai[0].model, 'gpt-4o-mini');
+  assert.deepEqual(calls.other, [], 'no OpenAI (or any other) request is ever made');
+  assert.equal(result.merchant, null, 'no clearly supported fallback');
 });
 
 for (const scenario of [
@@ -143,29 +140,25 @@ for (const scenario of [
   { name: 'F2: Groq returns an invalid relevance', groq: Object.assign({}, chixPick, { relevance: 'certain' }) },
   { name: 'F3: Groq returns an HTML reason', groq: Object.assign({}, chixPick, { reason: '<b>Great</b> pick' }) }
 ]) {
-  test('RANK ' + scenario.name + ' -> OpenAI fallback over the same candidates', async function() {
+  test('RANK ' + scenario.name + ' -> deterministic rules, no retry and no second provider', async function() {
     const merchants = await discover(chickenPlaces);
     process.env.GROQ_API_KEY = 'test-groq';
-    process.env.OPENAI_API_KEY = 'test-openai';
-    const calls = mockRankers({ groq: scenario.groq, openai: chixPick });
+    process.env.OPENAI_API_KEY = 'stale-key-from-an-old-env';
+    const calls = mockRankers({ groq: scenario.groq });
     const result = await rank(merchants, 'spicy crispy chicken');
     assert.equal(calls.groq.length, 1, 'Groq is tried exactly once - never retried');
-    assert.equal(calls.openai.length, 1);
-    assert.deepEqual(promptIds(calls.openai[0]), promptIds(calls.groq[0]), 'same candidate list');
-    assert.equal(result.merchant.id, 'google-chix');
-    assert.equal(result.reason, chixPick.reason);
+    assert.deepEqual(calls.other, [], 'no OpenAI or other request follows a Groq failure');
+    assert.equal(result.merchant, null, 'no clearly supported fallback');
   });
 }
 
-test('RANK G: both providers fail -> no unsupported fallback', async function() {
+test('RANK G: Groq fails -> no unsupported fallback', async function() {
   const merchants = await discover(chickenPlaces);
-  const rules = await rank(merchants, 'spicy crispy chicken');
   process.env.GROQ_API_KEY = 'test-groq';
-  process.env.OPENAI_API_KEY = 'test-openai';
-  const calls = mockRankers({ groq: { status: 429 }, openai: 'not json' });
+  const calls = mockRankers({ groq: { status: 429 } });
   const result = await rank(merchants, 'spicy crispy chicken');
   assert.equal(calls.groq.length, 1);
-  assert.equal(calls.openai.length, 1);
+  assert.equal(calls.other.length, 0);
   assert.equal(result.merchant, null, 'no clearly supported fallback');
 });
 
@@ -182,7 +175,7 @@ test('RANK H: no AI keys -> no unsupported result or network calls', async funct
   const calls = mockRankers({});
   const result = await rank(merchants, 'spicy crispy chicken');
   assert.equal(result.merchant, null, 'no clearly supported fallback');
-  assert.equal(calls.groq.length + calls.openai.length + calls.other.length, 0);
+  assert.equal(calls.groq.length + calls.other.length, 0);
 });
 
 test('RANK J: a semantic craving match can beat a nearer weak match inside the hard distance limit', async function() {
@@ -354,17 +347,15 @@ test('REASON G/H: a dietary reason survives only when the merchant listed that o
 test('REASON I/J: unsupported sentence is replaced with cautious medium retrieval copy', async function() {
   const merchants = await discover(chickenPlaces, 'spicy crispy chicken');
   process.env.GROQ_API_KEY = 'test-groq';
-  process.env.OPENAI_API_KEY = 'test-openai';
-  const calls = mockRankers({ groq: Object.assign({}, chixPick, { reason: 'Very popular for spicy chicken.' }),
-    openai: { status: 500 } });
+  const calls = mockRankers({ groq: Object.assign({}, chixPick, { reason: 'Very popular for spicy chicken.' }) });
   const result = await rank(merchants, 'spicy crispy chicken');
   assert.ok(result.merchant.fromCravingSearch);
   assert.equal(result.selectionSource, 'GROQ');
   assert.equal(result.aiFits.overallFit, 'medium');
   assert.match(result.reason, /merchant details are limited/);
   assert.equal(result.aiFits.overallFit, 'medium');
-  assert.equal(calls.groq.length, 1);
-  assert.equal(calls.openai.length, 0, 'discarded wording does not require a second ranking call');
+  assert.equal(calls.groq.length, 1, 'discarded wording does not require a second ranking call');
+  assert.equal(calls.other.length, 0);
 });
 
 test('SERVER REASONS: useful factual fallback lines, never fabricated', function() {
@@ -473,17 +464,15 @@ test('WALK curated: a demo merchant may quote only its own supplied minutes esti
 test('WALK E/F: unsupported walking-time sentence is replaced with factual retrieval copy', async function() {
   const merchants = await discover(chickenPlaces, 'spicy crispy chicken');
   process.env.GROQ_API_KEY = 'test-groq';
-  process.env.OPENAI_API_KEY = 'test-openai';
   const calls = mockRankers({ groq: Object.assign({}, chixPick,
-    { reason: 'Chix Hot Chicken matches your spicy chicken craving within a 10-minute walk.' }),
-  openai: { status: 500 } });
+    { reason: 'Chix Hot Chicken matches your spicy chicken craving within a 10-minute walk.' }) });
   const result = await rank(merchants, 'spicy crispy chicken');
   assert.ok(result.merchant.fromCravingSearch);
   assert.equal(result.selectionSource, 'GROQ');
   assert.equal(result.aiFits.overallFit, 'medium');
   assert.match(result.reason, /merchant details are limited/);
   assert.equal(calls.groq.length, 1);
-  assert.equal(calls.openai.length, 0);
+  assert.equal(calls.other.length, 0);
   const prompt = promptOf(calls.groq[0]);
   assert.match(prompt, /travel times/);
 });
@@ -491,8 +480,7 @@ test('WALK E/F: unsupported walking-time sentence is replaced with factual retri
 test('SPEED: hung Groq ranker uses targeted fallback within the shared budget', async function() {
   const merchants = await discover(chickenPlaces, 'spicy crispy chicken');
   process.env.GROQ_API_KEY = 'test-groq';
-  process.env.OPENAI_API_KEY = 'test-openai';
-  const calls = { groq: 0, openai: 0 };
+  const calls = { groq: 0, other: 0 };
   global.fetch = function(url, init) {
     const host = new URL(String(url)).hostname;
     if (host === 'api.groq.com') {
@@ -501,7 +489,7 @@ test('SPEED: hung Groq ranker uses targeted fallback within the shared budget', 
         init.signal.addEventListener('abort', function() { reject(new Error('aborted')); });
       });
     }
-    if (host === 'api.openai.com') { calls.openai += 1; return Promise.resolve(chatReply(JSON.stringify(chixPick))); }
+    calls.other += 1;
     return Promise.resolve({ ok: false, status: 404 });
   };
   const started = Date.now();
@@ -509,7 +497,7 @@ test('SPEED: hung Groq ranker uses targeted fallback within the shared budget', 
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 2900, 'ranking finished in ' + elapsed + ' ms');
   assert.equal(calls.groq, 1);
-  assert.equal(calls.openai, 0, 'Groq used the whole budget, so OpenAI is skipped for rules');
+  assert.equal(calls.other, 0, 'Groq used the whole budget and nothing else is contacted');
   assert.ok(result.merchant.fromCravingSearch);
   assert.equal(result.selectionSource, 'FALLBACK');
   assert.match(result.reason, /merchant details are limited/);
