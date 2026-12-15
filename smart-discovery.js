@@ -85,6 +85,25 @@ const FILLER_NEGATED_PHRASE = new RegExp('\\b' + NEGATORS + '[\\s-]+(?:\\w+\\s+)
 
 const MEAT_EXCLUSION_PATTERN = new RegExp('\\b' + NEGATORS + '[\\s-]+(?:\\w+\\s+){0,2}?(?:pork|beef)\\b|\\b(?:pork|beef)[\\s-]+free\\b', 'gi');
 
+// An EXPLICIT numeric price limit typed by the user ("under $10", "$8 max", "below 15 dollars", "budget S$12").
+// A bare number is never read as a price: it needs a currency marker or a budget word. Prices cannot be
+// verified for live places, so these are reported to the user and removed from the search words.
+const PRICE_LIMIT_PATTERN = new RegExp(
+  '(?:\\b(?:under|below|less than|cheaper than|within|up to|upto|at most|no more than|not more than|max(?:imum)?|budget(?: of| is)?)\\s*)?' +
+  '(?:(?:s\\$|sgd\\s?|\\$)\\s*\\d+(?:\\.\\d{1,2})?|\\b\\d+(?:\\.\\d{1,2})?\\s*(?:dollars?|bucks?|sgd)\\b)' +
+  '(?:\\s*(?:or less|or under|or below|and below|and under|max(?:imum)?|budget|limit))?', 'gi');
+const PRICE_BUDGET_WORD_PATTERN = /\b(?:budget(?: of| is)?|max(?:imum)?(?: price)?|price limit)\s*(?:of\s*)?\d+(?:\.\d{1,2})?\b/gi;
+
+function findPriceLimits(rawText) {
+  const text = String(rawText || '');
+  const found = (text.match(PRICE_LIMIT_PATTERN) || []).concat(text.match(PRICE_BUDGET_WORD_PATTERN) || []);
+  return Array.from(new Set(found.map(function(p) { return p.replace(/\s+/g, ' ').trim(); }).filter(Boolean)));
+}
+
+function stripPriceLimits(rawText) {
+  return String(rawText || '').replace(PRICE_LIMIT_PATTERN, ' ').replace(PRICE_BUDGET_WORD_PATTERN, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function detectConstraints(rawText) {
   const text = String(rawText || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const result = { dietary: null, negated: [], unhandled: [], noRestrictions: false, cleanedText: text };
@@ -199,6 +218,6 @@ function relevanceEvidence(merchant, intent) {
 module.exports = {
   MAX_DISTANCE_METRES, MIN_DISTANCE_METRES, DISCOVERY_RUNGS, MAX_DISCOVERY_REQUESTS, MIN_QUALIFYING_CANDIDATES,
   planRungs, distanceLimitMetres, hasExplicitDistanceLimit, straightLineMetres, distanceLabel, boundingRectangle,
-  compareByDistance, detectConstraints, detectVenuePreference, buildDeterministicIntent, venueEvidence,
-  containedInFoodCourt, relevanceEvidence, queryContentWords, UNRESTRICTED_PATTERN
+  compareByDistance, detectConstraints, findPriceLimits, stripPriceLimits, detectVenuePreference, buildDeterministicIntent, venueEvidence,
+  containedInFoodCourt, relevanceEvidence, queryContentWords, UNRESTRICTED_PATTERN, GENERIC_TYPES
 };

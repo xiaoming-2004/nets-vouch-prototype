@@ -131,7 +131,7 @@ test('Compact validation rejects invalid IDs, fits, absent-input fits, low picks
   }
   const target = pool.find(m => m.id === response.merchantId);
   assert.throws(() => validate(JSON.stringify(response), pool.map(m => m.id === target.id ? { ...m, distanceMetres: 20000, distanceExact: 20000 } : m), p));
-  assert.throws(() => validate(JSON.stringify(response), pool.map(m => m.id === target.id ? { ...m, price: 99 } : m), p));
+  assert.throws(() => validate(JSON.stringify(response), pool.map(m => m.id === target.id ? { ...m, price: 99, source: 'DEMO' } : m), p)); // live places are never budget-checked; a priced fictional one is
   assert.throws(() => validate(JSON.stringify(response), pool, { ...p, dietaryPreference: 'halal' }));
   assert.equal(validate(JSON.stringify(response), pool, p).moodFit, 'medium', 'no exact evidence arrays needed');
 });

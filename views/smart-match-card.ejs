@@ -74,13 +74,14 @@ if (!whyText && locals.searchLabel) {
 <span class="result-sheet-backdrop" data-sheet-backdrop></span>
 <div class="result-sheet-panel refine-sheet" role="group" aria-label="Edit Smart Match filters">
 <div class="result-sheet-head"><h3>Edit filters</h3><button class="sheet-close" type="button" data-sheet-close>Close</button></div>
-<p class="refine-chips"><span class="refine-chip"><%= dietaryLabel %></span><% if (profile.moodCuisine && profile.moodCuisine !== 'any') { %><span class="refine-chip">Mood: <%= moodCuisineLabel %></span><% } %><% if (budgetActive) { %><span class="refine-chip">≤ $<%= profile.budget %></span><% } %><span class="refine-chip"><%= distanceAutomatic ? 'Up to 10,000 m' : distanceLimitMetres.toLocaleString('en-US') + ' m' %></span></p>
-<form method="POST" action="/profile" class="form-stack">
+<p class="refine-chips"><span class="refine-chip"><%= dietaryLabel %></span><% if (profile.moodCuisine && profile.moodCuisine !== 'any') { %><span class="refine-chip">Mood: <%= moodCuisineLabel %></span><% } %><% if (showBudget && budgetActive) { %><span class="refine-chip">≤ $<%= profile.budget %></span><% } %><span class="refine-chip"><%= distanceAutomatic ? 'Up to 10,000 m' : distanceLimitMetres.toLocaleString('en-US') + ' m' %></span></p>
+<% if (keepDishNote) { %><form method="POST" action="/recommendation/broaden" class="keep-dish-note"><p class="field-hint">Still looking for <%= keepDishNote %>, as you asked. Want a different kind of food instead?</p><button class="text-button" type="submit">Search broader nearby food</button></form>
+<% } %><form method="POST" action="/profile" class="form-stack">
 <label class="field">Craving<input name="craving" type="text" placeholder="e.g. chicken rice, something light…" maxlength="100" autocomplete="off" value="<%= profile.craving || '' %>"></label>
 <p class="field-hint">Dietary: <strong><%= dietaryLabel %></strong> · <a href="/profile/dietary">Change in Profile</a></p>
 <div class="field"><span class="field-label">Mood today</span><div class="mood-grid"><% moodCuisineOptions.forEach(function(opt) { %><label class="mood-chip"><input type="radio" name="moodCuisine" value="<%= opt.value %>" <%= opt.value === (profile.moodCuisine || 'any') ? 'checked' : '' %>><span><%= opt.label %></span></label><% }); %></div></div>
-<label class="field">Budget (max $, optional)<input name="budget" type="number" min="1" max="100" step="1" placeholder="No budget limit" value="<%= budgetActive ? profile.budget : '' %>"></label>
-<input type="hidden" name="includeUnknownPrice" value=""><label class="check-field"><input type="checkbox" name="includeUnknownPrice" value="on" <%= profile.includeUnknownPrice ? 'checked' : '' %>> Include places with unknown prices</label>
+<% if (showBudget) { %><label class="field">Budget (max $, optional)<input name="budget" type="number" min="1" max="100" step="1" placeholder="No budget limit" value="<%= budgetActive ? profile.budget : '' %>"></label>
+<input type="hidden" name="includeUnknownPrice" value=""><label class="check-field"><input type="checkbox" name="includeUnknownPrice" value="on" <%= profile.includeUnknownPrice ? 'checked' : '' %>> Include places with unknown prices</label><% } %>
 <label class="field">Maximum distance (m)<input id="match-distance" name="maxDistanceMetres" type="number" inputmode="numeric" min="100" max="10000" step="50" list="distance-presets" placeholder="Automatic (up to 10,000 m)" value="<%= distanceAutomatic ? '' : distanceLimitMetres %>"></label>
 <datalist id="distance-presets"><option value="500"><option value="1000"><option value="2000"><option value="5000"></datalist>
 <input type="hidden" name="notifications" value="<%= profile.notifications ? 'on' : '' %>">

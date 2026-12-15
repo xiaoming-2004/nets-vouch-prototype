@@ -242,11 +242,18 @@ const fallbackMerchants = [
   }
 ];
 
+// Visible choices, in order, then two HIDDEN codes kept valid for saved sessions and stale tabs.
+//   not-in-mood  "Not craving this"               (existing code, same meaning: different place, same request)
+//   ate-recently "Had something similar recently" (existing code; effect now depends on how broad the request is)
+//   not-relevant "Doesn’t match my request"       (new)
+//   prefer-other "Prefer another place"           (new)
 const rejectionReasons = [
-  { id: 'too-far', label: 'Too far' },
-  { id: 'too-expensive', label: 'Costs too much' },
-  { id: 'not-in-mood', label: 'Not in the mood' },
-  { id: 'ate-recently', label: 'Ate this recently' }
+  { id: 'not-in-mood', label: 'Not craving this' },
+  { id: 'ate-recently', label: 'Had something similar recently' },
+  { id: 'not-relevant', label: 'Doesn’t match my request' },
+  { id: 'prefer-other', label: 'Prefer another place' },
+  { id: 'too-far', label: 'Too far', hidden: true },
+  { id: 'too-expensive', label: 'Costs too much', hidden: true }
 ];
 
 const dietaryPreferenceOptions = [
@@ -1135,7 +1142,10 @@ function budgetIsActive(profile) {
   return Number.isFinite(profile.budget);
 }
 
+// A saved budget only ever applies to the fictional demo merchants, which carry factual prices. Live Google
+// results have no price, so no budget can be checked against them and a saved budget never excludes one.
 function budgetAllows(merchant, profile) {
+  if (isLiveMerchant(merchant)) return true;
   if (!budgetIsActive(profile)) return true;
   if (merchant.price === null || merchant.price === undefined) return profile.includeUnknownPrice === true;
   return merchant.price <= profile.budget;
@@ -1750,7 +1760,10 @@ async function callIntentProvider(raw, mood, detected) {
 
 // Returns { intent } or { clarification }. At most one provider call.
 async function interpretSearchIntent(profile, options) {
-  const raw = typeof profile.craving === 'string' ? profile.craving.trim() : '';
+  const typed = typeof profile.craving === 'string' ? profile.craving.trim() : '';
+  // An explicit price limit in the typed words cannot be verified; it is asked about, then left out of the search.
+  const priceLimits = searchDiscovery.findPriceLimits(typed);
+  const raw = priceLimits.length ? searchDiscovery.stripPriceLimits(typed) : typed;
   const detected = searchDiscovery.detectConstraints(raw);
   const mood = isActiveMood(profile.moodCuisine) ? normaliseMoodCuisine(profile.moodCuisine) : null;
   const saved = isActiveRestriction(profile.dietaryPreference) ? profile.dietaryPreference : null;
@@ -1758,6 +1771,11 @@ async function interpretSearchIntent(profile, options) {
   if (merged.conflict) {
     return { clarification: clarification('diet-conflict', 'Your Profile says ' + getDietaryPreferenceLabel(saved) +
       ' but your craving asks for ' + getDietaryPreferenceLabel(detected.dietary) + '. Change one of them to continue.', false) };
+  }
+  if (priceLimits.length && !(options && options.continueAnyway)) {
+    return { clarification: clarification('price-limit', 'Vouch cannot verify prices for nearby places, so it cannot check "' +
+      priceLimits.join('", "') + '"' + (detected.unhandled.length ? ' or "' + detected.unhandled.join('", "') + '"' : '') +
+      '. Edit your craving, or continue and we will search without the price limit.', true) };
   }
   if (detected.unhandled.length && !(options && options.continueAnyway)) {
     return { clarification: clarification('unverifiable-constraint', 'Vouch can only check halal, vegetarian and vegan, and only from what merchants declare. It cannot check "' +
@@ -1829,12 +1847,8 @@ function markIntentResults(merchants, intent, profile, useNearby, rung) {
 
 function liveQualifyingCount(demo, search, origin) {
   const excluded = (demo.rejectedMerchantIds || []).concat(demo.shownMerchantIds || []);
-  // Google supplies no price here, so with a confirmed budget (and no opt-in) NOTHING can qualify on price.
-  // Expansion stops once enough places exist that would qualify but for the unknown price, rather than
-  // spending the whole request budget finding more places the budget will exclude; the empty state then
-  // explains it and offers the explicit opt-in.
-  const profile = budgetIsActive(search.profile) && search.profile.includeUnknownPrice !== true
-    ? Object.assign({}, search.profile, { includeUnknownPrice: true }) : search.profile;
+  // Live places carry no price and are never filtered by budget, so the count is just the eligible places.
+  const profile = search.profile;
   return getEligibleMerchants(profile, hydratePool(demo.nearbyMerchants, origin), excluded, demo).length;
 }
 
@@ -1842,7 +1856,7 @@ function liveQualifyingCount(demo, search, origin) {
 // declared it for THAT SAME Place ID (the declaration lives on the campaign keyed by 'google-<placeId>').
 // Curated fictional merchants never enter a live pool, so they can neither outrank nor accompany it.
 
-async function advanceDiscovery(demo, search, origin, needed) {
+async function advanceDiscovery(demo, search, origin, needed, limits) {
   const state = search.state;
   demo.nearbySource = 'google';
   let requests = 0;
@@ -1852,6 +1866,7 @@ async function advanceDiscovery(demo, search, origin, needed) {
     if (state.rungsDone.indexOf(rung) !== -1) continue;
     if (state.requestsUsed >= searchDiscovery.MAX_DISCOVERY_REQUESTS) break;
     if (liveQualifyingCount(demo, search, origin) >= needed) break;
+    if (limits && limits.maxRequests && requests >= limits.maxRequests) break;
     state.requestsUsed += 1;
     requests += 1;
     const useNearby = Boolean(search.intent.unrestricted);
@@ -1878,6 +1893,58 @@ async function advanceDiscovery(demo, search, origin, needed) {
       ', ' + result.rawCount + ' returned, pool ' + demo.nearbyMerchants.length + ', requests used ' + state.requestsUsed);
   }
   return { ok: true, requests: requests };
+}
+
+// "Doesn't match my request" on a specific search: ONE bounded refinement per search cycle. Groq may only make the
+// existing query more specific (every original word kept, at most a few plain lowercase words added; no places,
+// brands, prices, dietary or quality words - validateSearchIntent). It then costs one extra Google text request, on
+// top of the ladder's own limit. Any failure (no key, timeout, invalid output, Google error) is non-fatal: selection
+// simply falls back to tightening with the facts already in the pool, and it is never retried this cycle.
+const REFINEMENT_MAX_ADDED_WORDS = 3;
+async function refineAfterRejection(demo, search, origin, feedback) {
+  const state = search.state;
+  state.refinement = state.refinement || { attempts: 0, query: null, failed: false };
+  if (state.refinement.attempts >= 1) return;
+  state.refinement.attempts += 1;
+  try {
+    if (!process.env[SEARCH_INTENT_PROVIDER.keyEnv]) throw new Error('no refinement key');
+    const timeoutMs = requestBudget.callTimeout(SEARCH_INTENT_TIMEOUT_MS, PLACES_REQUEST_TIMEOUT_MS);
+    if (timeoutMs < MIN_CALL_MS) throw new Error('deadline');
+    const current = search.intent.searchQuery;
+    const mood = isActiveMood(demo.profile.moodCuisine) ? getMoodCuisineLabel(demo.profile.moodCuisine) : 'none';
+    const content = await callResearchProvider(SEARCH_INTENT_PROVIDER, [
+      { role: 'system', content: [
+        'You tighten ONE Google Maps text-search query after the customer said a suggested place does not match their request.',
+        'Keep EVERY word of the current query. You may add at most ' + REFINEMENT_MAX_ADDED_WORDS + ' plain lowercase words that make the same dish or cuisine more specific.',
+        'Never add locations, merchant names, brands, prices, ratings, dietary words or a different food. Do not invent a menu. If it cannot be tightened, return the query unchanged.',
+        'Reply with JSON only: {"searchQuery":""}'
+      ].join('\n') },
+      { role: 'user', content: 'Current query: ' + current + '\nFood chip: ' + mood +
+        '\nRejected place type: ' + (feedback.specificType || 'unknown') + '\nRelevance evidence for it: ' + (feedback.relevanceEvidence || 'unknown') }
+    ], timeoutMs);
+    const refined = validateSearchIntent(content, current, false).searchQuery;
+    const added = searchIntentWords(refined).filter(function(w) { return searchIntentWords(current).indexOf(w) === -1; });
+    if (refined === current || !added.length || added.length > REFINEMENT_MAX_ADDED_WORDS) throw new Error('not a valid tightening');
+    const rung = Math.max.apply(null, state.rungsDone.length ? state.rungsDone : [searchDiscovery.planRungs(search.limit)[0]]);
+    const result = await fetchGooglePlaces('text', origin, refined, { radius: rung });
+    if (!result.ok) throw new Error('google ' + result.note);
+    markIntentResults(result.merchants, Object.assign({}, search.intent, { searchQuery: refined }), search.profile, false, rung);
+    const byPlace = new Map(demo.nearbyMerchants.map(function(m) { return [m.providerPlaceId, m]; }));
+    result.merchants.forEach(function(m) {
+      if (search.intent.venue === 'restaurant' && searchDiscovery.containedInFoodCourt(m)) return;
+      const existing = byPlace.get(m.providerPlaceId);
+      if (existing) { existing.refinedMatch = true; return; }
+      const stored = Object.assign(stripOriginFields(m), { refinedMatch: true });
+      registerDemoMerchant(stored);
+      demo.nearbyMerchants.push(stored);
+      byPlace.set(stored.providerPlaceId, stored);
+    });
+    state.refinement.query = refined;
+    logDiscovery('Refinement applied: ' + added.length + ' word(s) added, ' + result.rawCount + ' returned, pool ' + demo.nearbyMerchants.length);
+  } catch (error) {
+    state.refinement.failed = true;
+    logDiscovery('Refinement unavailable (' + safeErrorLabel(error) + '): tightening with the facts already in the pool');
+  }
 }
 
 function canExtendDiscovery(demo, search) {
@@ -2174,7 +2241,7 @@ function buildRankingMessages(profile, eligible, feedbackItems, demo) {
     'With both inputs prefer fitting BOTH. If none fits both, choose the strongest fitting EITHER input and clearly state which input could not be confirmed. Never require both to be proven. With only one active input, it must have high or medium fit.',
     'Fit fields: high = clear supplied food facts; medium = plausible supplied facts or cautious targeted retrieval; low = semantic conflict or no food-fit support; not_applicable = absent input. overallFit is high, medium or low. With neither input choose a suitable nearby food business, with overallFit high or medium.',
     'Relevance outranks distance; distance breaks ties among similarly relevant candidates. Never prefer a nearer unrelated broad Nearby result. Prefer confirmed MEAL eligibility to UNCERTAIN with comparable relevance.',
-    'Use the last rejection only within similarly relevant food matches: Too far requires strictly closer; Costs too much prefers a cheaper KNOWN price (unknown is not cheaper); Ate recently prefers meaningfully different supplied cuisine facts; Not in the mood means a different merchant with the SAME active food inputs.',
+    'Use the last rejection only within similarly relevant food matches: Too far requires strictly closer; Costs too much prefers a cheaper KNOWN price (unknown is not cheaper); Had something similar recently prefers meaningfully different supplied cuisine facts ONLY when no craving or mood is set (otherwise keep the same food and pick another merchant); Not craving this means a different merchant with the SAME active food inputs and not the same narrow cuisine; Does not match my request means tighten relevance to the actual craving and mood; Prefer another place means simply another eligible merchant with no extra preference. Never infer what the customer ate.',
     'Every candidate already passed distance, budget and merchant-declared dietary constraints. Never judge dietary suitability yourself.',
     'REASON: one short factual sentence, max 160 characters. Cite supplied categories/name/cuisine/dish or the targeted search and uncertainty. Never invent menu items, ratings, prices or travel times. Unknown price remains unknown; the walking limit is not a travel time. Do not claim that food is sold unless the supplied known dish states it. For category/name evidence say it suggests a fit; for retrieval evidence say it was found in the targeted search with limited details. Do not say offers or serves without a known dish.',
     'Reason templates: Its supplied name/category suggests a fit for your food preference. Or: Found in the targeted food search; merchant details are limited. These are wording templates, not food mappings.',
@@ -2184,7 +2251,7 @@ function buildRankingMessages(profile, eligible, feedbackItems, demo) {
     '\n- Food mood today: ' + getMoodCuisineLabel(profile.moodCuisine) +
     (!isSpecificCraving(profile.craving) ? '\n- cravingFit MUST be not_applicable: no craving was supplied.' : '') +
     (!isActiveMood(profile.moodCuisine) ? '\n- moodFit MUST be not_applicable: Anything means no mood requirement.' : '') +
-    '\n- Budget: $' + profile.budget + '\nDiscovery queries: ' + JSON.stringify(mergeRetrievalContext({}, { searchQueries: eligible.flatMap(function(m) { return m.searchQueries || []; }) }).searchQueries) + '\n' +
+    (eligible.every(isLiveMerchant) ? '' : '\n- Budget: $' + profile.budget) + '\nDiscovery queries: ' + JSON.stringify(mergeRetrievalContext({}, { searchQueries: eligible.flatMap(function(m) { return m.searchQueries || []; }) }).searchQueries) + '\n' +
     (demo && demo.transactions ? 'Recent completed-payment outcomes: ' + JSON.stringify(demo.transactions.filter(function(t) { return t.ownerUserId === demo.user.id && t.status === 'Successful'; }).slice(0, 3).map(function(t) { return { merchant: t.merchantName, outcome: t.source === 'SMART_MATCH' ? 'recommended, accepted, payment completed' : 'payment completed' }; })) + '\n' : '') +
     'Last rejection: ' + JSON.stringify(getLastFeedback(feedbackItems)) + '\n' +
     'Eligible merchants:\n' + JSON.stringify(eligible.map(rankingFacts)) + '\n\n' +
@@ -2283,7 +2350,7 @@ function getTargetedFallback(candidates, profile, feedbackItems) {
     const literalSupport = function(m) { return Number(craving && supportedLiteralFit(m, profile.craving)) + Number(mood && supportedLiteralFit(m, profile.moodCuisine)); };
     return covered(b) - covered(a) || literalSupport(b) - literalSupport(a) ||
       Number(classifyMealEligibility(b) === MEAL_ELIGIBILITY.MEAL) - Number(classifyMealEligibility(a) === MEAL_ELIGIBILITY.MEAL) ||
-      rejectionPreference(b, getLastFeedback(feedbackItems || [])) - rejectionPreference(a, getLastFeedback(feedbackItems || [])) ||
+      rejectionPreference(b, getLastFeedback(feedbackItems || []), { keepFood: isSpecificCraving(profile.craving) || isActiveMood(profile.moodCuisine) }) - rejectionPreference(a, getLastFeedback(feedbackItems || []), { keepFood: isSpecificCraving(profile.craving) || isActiveMood(profile.moodCuisine) }) ||
       merchantDistanceMetres(a) - merchantDistanceMetres(b);
   });
   const merchant = targeted[0] || null;
@@ -2448,11 +2515,46 @@ function applyDeterministicRejectionConstraint(eligible, lastFeedback, pool) {
   return { candidates: closer, noCloserMatch: closer.length === 0 };
 }
 
+// ---------------------------------------------------------------------------
+// Rejection reasons that steer LIVE (Google) selection. Every rejection removes that place from this search
+// (rejectedMerchantIds). Beyond that the qualifying pool is only RE-ORDERED, never widened or narrowed:
+//   not-in-mood   a place of a different, known specific Google type comes first (same-type places go last)
+//   ate-recently  broad search ("Anything"): same as above; dish/mood search: no change, the food is kept
+//   not-relevant  relevance tightening: refined-query results, then stronger relevance evidence, first
+//   prefer-other  nothing - plain closest-first among everything that still qualifies
+// Within each group the order is always closest-first (straight-line metres, then Place ID).
+// A "specific type" is Google's own primaryType when it is not a generic marker; unknown never counts as a match.
+// ---------------------------------------------------------------------------
+function specificPlaceType(merchant) {
+  const type = merchant && merchant.primaryType;
+  return typeof type === 'string' && type && !searchDiscovery.GENERIC_TYPES.has(type) ? type : null;
+}
+
+const RELEVANCE_TIER = { type: 0, name: 1, 'search-only': 2 };
+
+function orderLiveCandidates(candidates, feedback, context) {
+  const ctx = context || {};
+  const reason = feedback && feedback.reason;
+  const rejectedType = feedback && typeof feedback.specificType === 'string' ? feedback.specificType : null;
+  const demoteSameType = Boolean(rejectedType) && (reason === 'not-in-mood' || (reason === 'ate-recently' && ctx.broad === true) ||
+    (reason === 'not-relevant' && feedback.relevanceEvidence === 'search-only'));
+  const tier = function(m) {
+    if (!ctx.tighten) return 0;
+    if (ctx.refined) return m.refinedMatch ? 0 : 1;
+    return RELEVANCE_TIER[m.relevanceEvidence] === undefined ? 2 : RELEVANCE_TIER[m.relevanceEvidence];
+  };
+  const demoted = function(m) { return demoteSameType && specificPlaceType(m) === rejectedType; };
+  const list = candidates.slice().sort(function(a, b) {
+    return tier(a) - tier(b) || Number(demoted(a)) - Number(demoted(b)) || searchDiscovery.compareByDistance(a, b);
+  });
+  return { list: list, topDemoted: list.length > 0 && demoted(list[0]) };
+}
+
 // Preferences break relevance ties; unknown prices never count as cheaper.
-function rejectionPreference(merchant, feedback) {
+function rejectionPreference(merchant, feedback, options) {
   if (!feedback) return 0;
   if (feedback.reason === 'too-expensive') return Number(Number.isFinite(feedback.price) && Number.isFinite(merchant.price) && merchant.price < feedback.price);
-  if (feedback.reason === 'ate-recently') {
+  if (feedback.reason === 'ate-recently' && !(options && options.keepFood)) {
     const tags = Array.isArray(feedback.cuisineTags) ? feedback.cuisineTags : [];
     const sameCategory = knownSpecificCategories.includes(feedback.category) && merchant.category === feedback.category;
     return Number(!sameCategory && tags.length > 0 && !merchantCuisineTags(merchant).some(function(tag) { return tags.includes(tag); }));
@@ -2490,7 +2592,11 @@ function getFallbackRecommendation(candidates, feedbackItems, profile) {
         lastFeedback.price !== null) {
       score += Math.max(0, 20 - merchant.price);
     }
-    if (lastFeedback && (lastFeedback.reason === 'not-in-mood' || lastFeedback.reason === 'ate-recently')) {
+    // "Had something similar recently" only steers a BROAD request; a dish or mood request keeps its food.
+    // "Doesn't match my request" tightens relevance: places like the rejected one are less likely to fit.
+    const broadRequest = !isSpecificCraving(profile.craving) && !isActiveMood(profile.moodCuisine);
+    if (lastFeedback && (lastFeedback.reason === 'not-in-mood' || lastFeedback.reason === 'not-relevant' ||
+        (lastFeedback.reason === 'ate-recently' && broadRequest))) {
       // Foursquare's generic internal category ('foursquare.place') is not cuisine-specific, so a
       // category match there is meaningless - only a specific local-demo category (e.g.
       // 'chicken-rice') or an actual shared factual cuisine tag counts as "the same thing again".
@@ -2591,9 +2697,10 @@ async function getSmartRecommendation(profile, nearbyMerchants, rejectedMerchant
   // `useRanker` exists only so the ranking machinery (still used for the curated demo pool) can be
   // exercised with live-shaped fixtures; no route ever sets it.
   if ((options && options.deterministic) || (!(options && options.useRanker) && candidates.every(isLiveMerchant))) {
-    const nearest = candidates.slice().sort(searchDiscovery.compareByDistance)[0];
-    logDiscovery('Selection source: DISTANCE -> selected');
-    return { merchant: nearest, reason: null, relevance: null, selectionSource: 'DISTANCE', noCloserMatch: false };
+    const ordered = orderLiveCandidates(candidates, lastFeedback, options && options.rejectionContext);
+    const nearest = ordered.list[0];
+    logDiscovery('Selection source: DISTANCE -> selected' + (lastFeedback ? ' (after ' + lastFeedback.reason + ')' : ''));
+    return { merchant: nearest, reason: null, relevance: null, selectionSource: 'DISTANCE', noCloserMatch: false, topDemoted: ordered.topDemoted };
   }
 
   // Step 13/14: AI only ever sees the deterministically-constrained subset, and its choice is
@@ -3030,7 +3137,14 @@ function matchView(demo, recommendation, extras) {
     campaign: recommendation ? findCampaignForMerchant(recommendation, demo) : null,
     matchReasons: recommendation ? getMatchReasons(demo.profile, recommendation, demo.recommendationFeedback,
       demo.selectedMerchantRelevance) : [],
-    rejectionReasons: rejectionReasons, recommendationAccepted: demo.recommendationAccepted,
+    // 'too-far' and 'too-expensive' stay valid server-side (saved sessions, stale tabs) but are no longer offered.
+    rejectionReasons: rejectionReasons.filter(function(reason) { return !reason.hidden; }),
+    // After "Had something similar recently" on a dish request the dish is kept; changing it is the user's explicit choice.
+    keepDishNote: (function() {
+      const last = getLastFeedback(demo.recommendationFeedback || []);
+      return last && last.reason === 'ate-recently' && isSpecificCraving(demo.profile.craving) ? describeFoodInput(demo.profile) : null;
+    })(),
+    recommendationAccepted: demo.recommendationAccepted,
     dailyRewardEarned: recommendation ? hasEarnedNormalRewardToday(demo, recommendation.id) : false,
     vouchCount: recommendation ? countVouches(demo, recommendation.id) : 0,
     dietaryTagLabel: recommendation ? getResearchDietaryTagLabel(recommendation, demo.profile) : null,
@@ -3042,6 +3156,7 @@ function matchView(demo, recommendation, extras) {
       demo.selectedMerchantRelevance) : null,
     profile: demo.profile,
     budgetActive: budgetIsActive(demo.profile),
+    showBudget: !isLiveMerchant(recommendation),
     distanceLimitMetres: profileDistanceLimit(demo.profile),
     distanceAutomatic: !searchDiscovery.hasExplicitDistanceLimit(demo.profile),
     dietaryLabel: getDietaryPreferenceLabel(demo.profile.dietaryPreference),
@@ -3098,8 +3213,7 @@ function smartMatchResultDisplay(demo, recommendation) {
     walking: isLiveMerchant(recommendation) ? smartMatchResult.buildPlaceLink(recommendation)
       : smartMatchResult.buildWalkingDirections(null, recommendation),
     hoursNote: isLiveMerchant(recommendation) ? 'Hours not checked' : null,
-    priceNote: budgetIsActive(demo.profile) && (recommendation.price === null || recommendation.price === undefined)
-      ? 'Price unavailable · budget unverified' : null
+    priceNote: null
   };
 }
 
@@ -3210,6 +3324,7 @@ app.get('/smart-match/result', function(req, res) { res.redirect('/home'); });
 
 function unknownPriceWouldAdd(profile, pool, demo) {
   if (!budgetIsActive(profile) || profile.includeUnknownPrice === true) return 0;
+  if (!pool.some(function(m) { return m.price === null || m.price === undefined; })) return 0;
   const withUnknown = Object.assign({}, profile, { includeUnknownPrice: true });
   const excluded = demo.rejectedMerchantIds.concat(demo.shownMerchantIds);
   const without = getEligibleMerchants(profile, pool, excluded, demo).length;
@@ -3269,7 +3384,8 @@ function describeDiscoveryFailure(note) {
 
 function renderMatchEmpty(demo, res, view) {
   return res.render('smart-match-empty', Object.assign({ profile: demo.profile,
-    budgetActive: budgetIsActive(demo.profile), distanceLimitMetres: profileDistanceLimit(demo.profile),
+    budgetActive: budgetIsActive(demo.profile), showBudget: demo.nearbySource === 'local-fallback' || Boolean(demo.nearbyDemoFallback),
+    distanceLimitMetres: profileDistanceLimit(demo.profile),
     distanceAutomatic: !searchDiscovery.hasExplicitDistanceLimit(demo.profile),
     dietaryPreferenceOptions: dietaryPreferenceOptions, moodCuisineOptions: moodCuisineOptions,
     dietaryLabel: getDietaryPreferenceLabel(demo.profile.dietaryPreference),
@@ -3359,13 +3475,27 @@ app.post('/smart-match/result', async function(req, res) {
         let result = { merchant: null };
         if (!discoveryError) {
           const skipTooFar = Boolean(demo.matchContinuation && demo.matchContinuation.skipCloser);
+          // What the last rejection means for THIS search (see orderLiveCandidates).
+          const lastRejection = getLastFeedback(demo.recommendationFeedback);
+          if (search && lastRejection && lastRejection.reason === 'not-relevant' && !lastRejection.handled && demo.matchContinuation) {
+            lastRejection.handled = true;
+            search.state.tighten = true;
+            if (!search.intent.unrestricted) await refineAfterRejection(demo, search, origin, lastRejection);
+          }
+          const rejectionContext = search ? { broad: Boolean(search.intent.unrestricted), tighten: Boolean(search.state.tighten),
+            refined: Boolean(search.state.refinement && search.state.refinement.query) } : null;
           const recommend = function(options) {
             return getSmartRecommendation(matchProfile, hydratePool(demo.nearbyMerchants, origin),
               demo.rejectedMerchantIds, demo.recommendationFeedback, demo, demo.shownMerchantIds,
-              Object.assign({ skipTooFar: skipTooFar }, options));
+              Object.assign({ skipTooFar: skipTooFar, rejectionContext: rejectionContext }, options));
           };
           result = await recommend({ allowRecycle: !demo.matchContinuation, deterministic: Boolean(search) });
           recommendation = result.merchant;
+          // The nearest candidate repeats the rejected place's narrow type: look once further (within the ladder's limit).
+          if (recommendation && result.topDemoted && search && canExtendDiscovery(demo, search)) {
+            const outcome = await advanceDiscovery(demo, search, origin, Infinity, { maxRequests: 1 });
+            if (outcome.ok) { result = await recommend({ allowRecycle: false, deterministic: true }); recommendation = result.merchant; }
+          }
           // Next closest: the existing pool is used first; only then is the remaining request budget spent.
           if (!recommendation && search && !result.noCloserMatch && canExtendDiscovery(demo, search)) {
             const outcome = await advanceDiscovery(demo, search, origin, 1);
@@ -3564,7 +3694,8 @@ app.post('/recommendation/reject', function(req, res) {
     // A live merchant's distance depends on the visitor's origin, so it is recomputed, never stored.
     distanceMinutes: isLiveMerchant(merchant) ? null : merchant.distanceMinutes,
     distanceMetres: !isLiveMerchant(merchant) && Number.isFinite(merchant.distanceMetres) ? merchant.distanceMetres : null,
-    distanceLabel: isLiveMerchant(merchant) ? null : merchant.distanceLabel || null, cuisineTags: merchantCuisineTags(merchant) });
+    distanceLabel: isLiveMerchant(merchant) ? null : merchant.distanceLabel || null, cuisineTags: merchantCuisineTags(merchant),
+    specificType: specificPlaceType(merchant), relevanceEvidence: merchant.relevanceEvidence || null });
   demo.selectedMerchantId = null;
   demo.recommendationAccepted = false;
   logDiscovery('Rejected: ' + merchant.id + '\nReason: ' + req.body.reason +
