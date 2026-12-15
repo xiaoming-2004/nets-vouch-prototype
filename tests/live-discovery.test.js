@@ -334,7 +334,7 @@ test('EVIDENCE 1: a generic type never confirms a dish; a specific type is repor
   const v = await started({ craving: 'ramen' });
   const first = await v.result();
   assert.equal(cardId(first.html), 'google-generic');
-  assert.match(first.html, /for your “ramen” search\. Menu availability unconfirmed\./);
+  assert.match(first.html, /Closest match for your “ramen” search/);
   assert.ok(!/serves ramen|ramen restaurant<\/h2>/i.test(first.html.split('result-why')[0]), 'a generic type never confirms the dish');
   await v.request('/recommendation/reject', { merchantId: 'google-generic', reason: 'not-in-mood' });
   const second = await v.result({ fresh: false });
@@ -1449,9 +1449,9 @@ test('DISH 1: a typed dish makes one interpretation call and a Text Search only 
   assert.ok(calls.requests.length >= 1 && calls.requests.every(function(r) { return r.mode === 'text'; }), 'dish search never uses Nearby');
   assert.equal(calls.requests[0].body.textQuery, 'char siew rice', 'the specific dish is preserved');
   assert.equal(cardId(card.html), 'google-rd', 'a generic business name survives a relevant Google dish search');
-  assert.match(card.html, /Closest matching result found/);
-  assert.match(card.html, /for your “char siew rice” search\./);
-  assert.match(card.html, /Menu availability unconfirmed/);
+  assert.match(card.html, /Closest /);
+  assert.match(card.html, /Closest match for your “char siew rice” search/);
+  assert.ok(!/Menu availability unconfirmed/.test(card.html), 'no menu disclaimer in the reason');
   assert.ok(!/serves char siew|menu confirmed/i.test(card.html), 'no dish is invented');
 });
 
@@ -1475,8 +1475,8 @@ test('DISH 3: Anything works without any model call and says what it found', asy
   const calls = installGoogle([place('a', 'A', 200)]);
   const card = await (await started()).result();
   assert.equal(calls.groq.length, 0);
-  assert.match(card.html, /Closest matching result found/);
-  assert.match(card.html, /for your nearby food search/);
+  assert.match(card.html, /Closest /);
+  assert.match(card.html, /Closest food option \u2014 a /);
 });
 
 test('DISH 4: if the model is unavailable the dish and a dietary requirement are still preserved', async function() {

@@ -126,8 +126,9 @@ async function chooseAndScan(v, cardHtml, amount, useCredit) {
   assert.match(home.html, /href="\/scan"/);
   const scan = await v.request('/scan');
   assert.match(scan.html, new RegExp('value="' + id + '"'));
-  assert.match(scan.html, /scan-merchant-row--active/);
-  assert.match(scan.html, /No camera\? Tap a merchant/);
+  assert.match(scan.html, /heading-to/);
+  assert.match(scan.html, /data-demo-qr/);
+  assert.ok(!/No camera\? Tap a merchant|or-divider/.test(scan.html));
   assert.match(scan.html, /action="\/scan"/);
   assert.match((await v.request('/scan', { merchantId: id })).location, /^\/scan\/payment/);
   const pending = (await v.state()).demo.currentScanPayment;
@@ -363,3 +364,46 @@ test('rejecting from a loaded Google batch makes no extra provider request', asy
 });
 
 function visitor() { return withBrowserOrigin(rawVisitor()); }
+
+test('SCAN DEMO: a selected merchant gets an inert demo QR button, no camera, no chooser; direct Scan gets the chooser', async function() {
+  const fs = require('fs');
+  const v = visitor();
+  const direct = (await v.request('/scan')).html;
+  assert.match(direct, /Choose a demo merchant/);
+  assert.match(direct, /action="\/scan"/);
+  assert.ok(!/data-demo-qr/.test(direct), 'no QR until a merchant is selected');
+  await v.change(function(demo) {
+    demo.recommendationAccepted = true; demo.selectedMerchantId = 'green-bowl';
+  });
+  const html = (await v.request('/scan')).html;
+  assert.match(html, /<button type="submit" class="camera-frame demo-qr"[^>]*data-demo-qr/, 'the QR area is a semantic button');
+  assert.match(html, /Tap the QR to simulate scanning/);
+  assert.match(html, /Demo scan · No camera required/);
+  assert.match(html, /<input type="hidden" name="merchantId" value="green-bowl">/);
+  assert.match(html, /src="\/images\/demo-qr\.svg"/);
+  assert.ok(!/Choose a demo merchant|or-divider|Tap a merchant|<video|qr-video|getUserMedia|jsQR|jsqr/i.test(html), 'no camera, divider or chooser');
+  assert.ok(!/api\.qrserver|qrserver\.com/.test(html), 'no external QR image');
+  const script = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'script.js'), 'utf8');
+  assert.ok(!/getUserMedia/.test(script), 'the client never requests the camera');
+  // The asset is a local SVG holding only the inert identifier.
+  const svg = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'images', 'demo-qr.svg'), 'utf8');
+  assert.match(svg, /^<svg/);
+  assert.ok(!/<(script|image)|href=/.test(svg));
+  // Scanning alone creates only a pending review, never a payment, reward or transaction.
+  const before = await v.state();
+  assert.match((await v.request('/scan', { merchantId: 'green-bowl' })).location, /^\/scan\/payment/);
+  assert.match((await v.request('/scan', { merchantId: 'green-bowl' })).location, /^\/scan\/payment/, 'a repeat tap reuses the same review');
+  const after = await v.state();
+  assert.equal(after.demo.transactions.length, before.demo.transactions.length);
+  assert.equal(after.demo.currentScanPayment.status, 'MERCHANT_FOUND');
+  assert.equal(after.demo.currentScanPayment.merchantId, 'green-bowl');
+  assert.equal((await v.request('/scan', { merchantId: 'not-a-merchant' })).location, '/scan?error=invalid');
+});
+
+test('SCAN DEMO copy: the subtitle matches the state (selected merchant vs chooser)', async function() {
+  const v = visitor();
+  assert.match((await v.request('/scan')).html, /Pick a merchant to continue to payment/);
+  await v.change(function(demo) { demo.recommendationAccepted = true; demo.selectedMerchantId = 'green-bowl'; });
+  const html = (await v.request('/scan')).html;
+  assert.match(html, /Scan the merchant&#39;s NETS QR code to pay/);
+});

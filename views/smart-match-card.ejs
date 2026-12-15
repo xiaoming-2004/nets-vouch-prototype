@@ -4,7 +4,13 @@
 // mood match). The generic "a X nearby" fallback is dropped; the search method is shown in the Why line.
 var whyText = locals.matchExplanationGeneric ? '' : (locals.matchExplanation || '');
 // A generic explanation is replaced (for a live result) by the honest search statement.
-if (!whyText && locals.searchLabel) whyText = searchLabel.closest + ' for your ' + searchLabel.foundFor + ' search. Menu availability unconfirmed.';
+if (!whyText && locals.searchLabel) {
+  var whyCat = String(recommendation.categoryLabel || 'place');
+  var whyDist = display.distanceText ? String(display.distanceText).replace(/\s*away$/, '') : '';
+  var whyNext = /^Next/.test(searchLabel.closest);
+  var whyFor = searchLabel.foundFor === 'nearby food' ? 'food option' : 'match for your ' + searchLabel.foundFor + ' search';
+  whyText = (whyNext ? 'Next-closest ' : 'Closest ') + whyFor + ' \u2014 a ' + whyCat + (whyDist ? ' ' + whyDist + ' from you' : ' near you') + '.';
+}
 %>
 <article class="match-card reveal" data-merchant-id="<%= recommendation.id %>">
 <div class="match-copy">

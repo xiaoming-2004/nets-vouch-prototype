@@ -1038,3 +1038,39 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .screen:has(.match-card) .match-card .match-copy { flex:1 1 auto; display:flex; flex-direction:column; }
 .screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:none; }
 @media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:220px; } }
+
+/* Map is a landscape rectangle; the offer panel is a little larger */
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:0 0 auto; min-height:0; max-height:none; height:clamp(170px,23vh,210px); }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) .google-map { min-height:0; }
+.screen:has(.match-card) .match-card .reward { padding:12px 14px; margin-bottom:10px; font-size:16px; }
+.screen:has(.match-card) .match-card .reward small { font-size:12.5px; line-height:1.45; margin-top:3px; }
+@media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { height:170px; max-height:none; }
+  .screen:has(.match-card) .match-card .reward { padding:9px 14px; } }
+.screen:has(.match-card) .match-card { flex:0 0 auto; margin-top:auto; }
+
+/* Demo scan: an inert sample QR inside the red scan corners (no camera) */
+.demo-scan-label { display:inline-block; margin:0 0 8px; padding:3px 10px; border-radius:var(--r-pill); background:var(--surface-2); color:var(--text-2); font-size:12px; font-weight:650; }
+.demo-qr { display:grid; place-items:center; width:100%; padding:0; border:0; cursor:pointer; font:inherit; color:#fff; -webkit-tap-highlight-color:transparent; }
+.demo-qr:focus-visible { outline:3px solid var(--nets-red); outline-offset:3px; }
+.demo-qr .camera-overlay-svg { z-index:2; }
+.demo-qr-tile { position:relative; display:block; width:44%; aspect-ratio:1; padding:2%; border-radius:8px; background:#fff; overflow:hidden; }
+.demo-qr-tile img { display:block; width:100%; height:100%; user-select:none; }
+.demo-qr-beam { position:absolute; left:0; right:0; top:0; height:3px; background:#d32636; box-shadow:0 0 10px 2px rgba(211,38,54,.65); animation:demo-qr-sweep 2.2s ease-in-out infinite alternate; }
+@keyframes demo-qr-sweep { from { top:2%; } to { top:96%; } }
+.demo-qr-ok { position:absolute; inset:0; z-index:3; display:none; place-items:center; background:rgba(11,22,33,.78); font-size:17px; font-weight:750; }
+.demo-qr.is-recognised .demo-qr-ok { display:grid; }
+.demo-qr.is-recognised { cursor:default; }
+@media (prefers-reduced-motion:reduce) { .demo-qr-beam { animation:none; top:50%; } }
+.scan-choose-title { margin:4px 0 10px; font-size:16px; font-weight:700; }
+
+/* Result card: breathing room above the nav, and the map absorbs spare height (shrinks first when short) */
+.screen:has(.match-card) #smart-match { margin-bottom:18px; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:1 1 auto; height:auto; min-height:120px; max-height:230px; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) .google-map { min-height:0; }
+.screen:has(.match-card) .match-card { flex:0 1 auto; min-height:0; }
+.screen:has(.match-card) .match-card .match-copy { min-height:0; }
+@media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { height:auto; min-height:120px; max-height:230px; } }
+.screen:has(.match-card) .match-card { flex:1 1 auto; margin-top:0; max-height:calc(100% - 0px); }
+.screen:has(.match-card) .match-card .match-copy { flex:1 1 auto; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:1 1 150px; min-height:120px; max-height:340px; }
+@media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:340px; } }

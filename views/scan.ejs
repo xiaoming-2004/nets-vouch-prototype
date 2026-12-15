@@ -1,48 +1,33 @@
 <%- include('partials/start', { title: 'Scan to Pay' }) %>
+<% var headingTo = activeMerchantId ? merchants.find(function(m) { return m.id === activeMerchantId; }) : null; %>
 <header class="page-heading">
   <h1>Scan to pay</h1>
-  <p>Point your camera at the merchant's NETS QR code.</p>
+  <p><%= headingTo ? 'Scan the merchant\'s NETS QR code to pay.' : 'Pick a merchant to continue to payment.' %></p>
 </header>
-<% var headingTo = activeMerchantId ? merchants.find(function(m) { return m.id === activeMerchantId; }) : null; %>
 <% if (headingTo) { %><section class="heading-to"><span class="scan-merchant-mono" aria-hidden="true"><%= headingTo.merchantName.charAt(0) %></span><span><small>You're paying at</small><strong><%= headingTo.merchantName %></strong><em><%= headingTo.parentVenueName || headingTo.address %></em></span></section><% } %>
 <% if (error) { %><p class="error" role="alert"><%= locals.errorMessage || 'QR not recognised — try a participating merchant.' %></p><% } %>
 
-<div class="camera-section">
-  <div class="camera-frame" id="camera-frame">
-    <video id="qr-video" playsinline autoplay muted></video>
-    <svg class="camera-overlay-svg" viewBox="0 0 100 75" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <defs>
-        <linearGradient id="sg" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stop-color="transparent"/>
-          <stop offset="50%" stop-color="#d32636" stop-opacity="0.9"/>
-          <stop offset="100%" stop-color="transparent"/>
-        </linearGradient>
-      </defs>
-      <path d="M0 0H100V75H0Z M22 10H78V65H22Z" fill="rgba(0,0,0,0.52)" fill-rule="evenodd"/>
-      <path d="M22 20 L22 10 L32 10" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M68 10 L78 10 L78 20" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M78 55 L78 65 L68 65" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M32 65 L22 65 L22 55" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <rect id="scan-beam" x="22" y="10" width="56" height="1.5" fill="url(#sg)" opacity="0.9">
-        <animate attributeName="y" values="13;62;13" dur="2.2s" repeatCount="indefinite" calcMode="ease-in-out"/>
-      </rect>
-    </svg>
-    <div class="camera-placeholder" id="camera-placeholder">
-      <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-      <span id="placeholder-text">Starting camera…</span>
-    </div>
-  </div>
-  <p class="camera-status" id="camera-status" role="status">Point at a merchant NETS QR code</p>
+<% if (headingTo) { %>
+<div class="camera-section demo-scan">
+  <p class="demo-scan-label">Demo scan · No camera required</p>
+  <form id="qr-scan-form" method="POST" action="/scan" data-demo-scan>
+    <input type="hidden" name="merchantId" value="<%= headingTo.id %>">
+    <button type="submit" class="camera-frame demo-qr" id="demo-qr" data-demo-qr aria-label="Demo QR code. Tap to simulate scanning the merchant's NETS QR.">
+      <svg class="camera-overlay-svg" viewBox="0 0 100 75" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <path d="M22 20 L22 10 L32 10" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M68 10 L78 10 L78 20" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M78 55 L78 65 L68 65" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M32 65 L22 65 L22 55" fill="none" stroke="#d32636" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="demo-qr-tile" aria-hidden="true"><img src="/images/demo-qr.svg" alt="" width="132" height="132" draggable="false"><i class="demo-qr-beam"></i></span>
+      <span class="demo-qr-ok" aria-hidden="true">✓ QR recognised</span>
+    </button>
+  </form>
+  <p class="camera-status" id="camera-status" role="status" aria-live="polite">Tap the QR to simulate scanning</p>
 </div>
-
-<canvas id="qr-canvas" hidden></canvas>
-<form id="qr-scan-form" method="POST" action="/scan" hidden>
-  <input type="hidden" name="merchantId" id="qr-merchant-id" value="">
-</form>
-
-<p class="or-divider">or</p>
-<details class="scan-fallback" id="scan-fallback">
-  <summary>No camera? Tap a merchant</summary>
+<% } else { %>
+<section class="scan-choose" aria-labelledby="scan-choose-title">
+  <h2 id="scan-choose-title" class="scan-choose-title">Choose a demo merchant</h2>
   <div class="scan-merchants">
   <% merchants.forEach(function(m) { var isActive = activeMerchantId === m.id; %>
   <form method="POST" action="/scan" data-scan>
@@ -70,5 +55,6 @@
   </form>
   <% }); %>
   </div>
-</details>
+</section>
+<% } %>
 <%- include('partials/end', { active: 'scan' }) %>
