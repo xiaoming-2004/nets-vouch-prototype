@@ -1074,3 +1074,265 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .screen:has(.match-card) .match-card .match-copy { flex:1 1 auto; }
 .screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:1 1 150px; min-height:120px; max-height:340px; }
 @media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:340px; } }
+
+/* Pay amount: the "$" and the number sit centred as one group (the input shrinks to its text) */
+.amount-input { justify-content:center; }
+.amount-input input { width:auto; min-width:1.6ch; text-align:center; }
+@supports not (field-sizing:content) { .amount-input input { width:5ch; text-align:left; } }
+
+/* Payment complete + optional Vouch: one compact receipt card */
+.pay-done { margin:2px 0 4px; padding:14px 16px 8px; text-align:center; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-xl); }
+.pay-done-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px; }
+.pay-done-icon { width:26px; height:26px; flex:none; }
+.pay-done-icon svg { width:26px; height:26px; }
+.pay-done-icon circle { fill:var(--success-bg); stroke:var(--success); }
+.pay-done-icon polyline { stroke:var(--success); fill:none; }
+.pay-done-title { margin:0; font-size:16px; font-weight:700; color:var(--success); letter-spacing:0; }
+.pay-done-sim { flex-basis:100%; font-size:11px; font-weight:700; letter-spacing:.6px; text-transform:uppercase; color:var(--text-3); }
+.pay-done-merchant { margin:6px 0 0; font-size:20px; font-weight:700; line-height:1.2; overflow-wrap:anywhere; }
+.pay-done-amount { margin:2px 0 0; font-size:36px; font-weight:750; letter-spacing:-1px; line-height:1.1; }
+.pay-done-meta { margin:2px 0 10px; font-size:12.5px; color:var(--text-3); }
+.pay-done-credit { display:flex; align-items:center; gap:10px; margin:0 0 6px; padding:8px 12px; text-align:left; background:var(--success-bg); border-radius:var(--r-md); }
+.pay-done-credit svg { width:20px; height:20px; flex:none; color:var(--success); }
+.pay-done-credit p { margin:0; min-width:0; overflow-wrap:anywhere; }
+.pay-done-credit strong { display:block; font-size:14px; line-height:1.25; color:var(--success); }
+.pay-done-credit small { display:block; font-size:12px; line-height:1.3; color:var(--text-2); }
+.pay-done-details { text-align:left; }
+.pay-done-details>summary { list-style:none; min-height:44px; display:flex; align-items:center; justify-content:center; gap:6px; font-size:13px; font-weight:650; color:var(--text-2); cursor:pointer; border-radius:var(--r-md); }
+.pay-done-details>summary::-webkit-details-marker { display:none; }
+.pay-done-details>summary::after { content:'›'; font-size:18px; line-height:1; transition:transform .15s; }
+.pay-done-details[open]>summary::after { transform:rotate(90deg); }
+.pay-done-details>summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.pay-done-details .receipt-lines { margin:0 0 8px; padding:2px 12px; }
+.pay-done-details .receipt-lines>div { padding:8px 0; font-size:13px; }
+.pay-done-details .receipt-lines dd.wrap { white-space:normal; overflow-wrap:anywhere; }
+.pay-done .vouch-prompt--inline { margin:0; padding:8px 0 0; border:0; border-top:1px solid var(--border); border-radius:0; box-shadow:none; background:none; text-align:left; }
+.vouch-prompt--inline legend { display:flex; align-items:baseline; gap:8px; margin-bottom:8px; }
+.vouch-prompt-title { font-size:15px; font-weight:700; color:var(--text); }
+.vouch-prompt-opt { font-size:12px; color:var(--text-3); font-weight:500; }
+.vouch-prompt--inline .tag-grid { gap:6px; }
+.vouch-prompt--inline .tag-grid span { min-height:44px; padding:6px 12px; font-size:13px; }
+.vouch-prompt--inline .button { margin-top:10px; min-height:48px; }
+.pay-done>form>.button { margin-top:8px; }
+@media (min-width:561px) { .pay-done { padding-top:10px; } .pay-done-amount { font-size:32px; } .pay-done-meta { margin-bottom:6px; } }
+@media (max-height:700px) {
+  .pay-done { padding:8px 14px 4px; }
+  .pay-done-merchant { margin-top:2px; font-size:18px; }
+  .pay-done-amount { font-size:30px; }
+  .pay-done-meta { margin-bottom:6px; }
+  .pay-done-credit { padding:6px 10px; }
+  .pay-done .vouch-prompt--inline { padding-top:4px; }
+  .vouch-prompt--inline legend { margin-bottom:4px; }
+  .vouch-prompt--inline .button { margin-top:6px; min-height:46px; }
+}
+.pay-done .pay-done-merchant, .pay-done .pay-done-amount { color:var(--text); }
+.pay-done .pay-done-meta { color:var(--text-3); }
+.tag-form legend .vouch-prompt-title { color:var(--text); font-weight:700; }
+.tag-form legend .vouch-prompt-opt { color:var(--text-3); }
+.pay-done .pay-done-credit p { color:inherit; }
+
+/* Receipt refinement: merchant avatar, small receipt-details disclosure, calmer reward strip */
+.pay-done { padding:12px 16px 6px; }
+.pay-done-head { gap:2px 8px; }
+.pay-done-title { font-size:16px; }
+.pay-done-sim { font-size:10.5px; margin-top:-1px; }
+.pay-done-who { display:flex; align-items:center; justify-content:center; gap:10px; margin:10px 0 0; }
+.pay-done-avatar { width:36px; height:36px; border-radius:11px; font-size:16px; flex:none; }
+.pay-done .pay-done-merchant { margin:0; font-size:18px; line-height:1.2; text-align:left; min-width:0; overflow-wrap:anywhere; }
+.pay-done-amount { font-size:34px; margin-top:4px; }
+.pay-done-meta { margin:2px 0 0; font-size:12.5px; }
+.pay-done-details { margin:0 0 4px; }
+.pay-done-details>summary { display:flex; width:max-content; margin:0 auto; padding:0 10px; min-height:44px; font-size:12.5px; font-weight:600; color:var(--text-3); }
+.pay-done-credit { margin:0 0 8px; padding:8px 12px; gap:10px; background:var(--success-bg); }
+.pay-done-credit svg { width:18px; height:18px; }
+.pay-done-credit-main { display:block; font-size:14px; line-height:1.3; font-weight:500; color:var(--text); overflow-wrap:anywhere; }
+.pay-done-credit-main strong { color:var(--success); font-weight:750; }
+.pay-done-credit small { margin-top:1px; }
+.pay-done .vouch-prompt--inline { padding-top:10px; }
+.vouch-prompt--inline .tag-grid span { min-height:44px; padding:4px 12px; }
+.vouch-prompt--inline .button { min-height:48px; margin-top:10px; }
+.pay-done .text-button { min-height:44px; font-size:13.5px; padding:4px; }
+@media (max-height:700px) {
+  .pay-done { padding:8px 14px 2px; }
+  .pay-done-who { margin-top:6px; }
+  .pay-done-avatar { width:32px; height:32px; }
+  .pay-done-amount { font-size:32px; margin-top:2px; }
+  .pay-done-details>summary { min-height:44px; margin-top:-6px; margin-bottom:-8px; }
+  .pay-done-credit { padding:6px 10px; margin-bottom:6px; }
+  .pay-done .vouch-prompt--inline { padding-top:6px; }
+  .vouch-prompt--inline legend { margin-bottom:4px; }
+  .vouch-prompt--inline .button { margin-top:6px; }
+}
+@media (min-width:561px) { .pay-done-amount { font-size:32px; } }
+.pay-done-credit .pay-done-credit-main strong { display:inline; font-size:inherit; line-height:inherit; }
+
+/* Receipt v3: no enclosing card; compact sections on the page background */
+.rcpt { display:grid; gap:12px; padding:6px 0 4px; text-align:left; }
+.rcpt-status { display:flex; align-items:center; gap:8px; margin:0; font-size:13px; font-weight:700; color:var(--success); }
+.rcpt-status svg { width:20px; height:20px; flex:none; }
+.rcpt-status circle { fill:var(--success-bg); stroke:var(--success); }
+.rcpt-status polyline { stroke:var(--success); fill:none; }
+.rcpt-merchant { display:flex; align-items:center; gap:12px; margin:0; }
+.rcpt-avatar { width:48px; height:48px; border-radius:14px; font-size:21px; flex:none; }
+.rcpt-merchant-text { min-width:0; }
+.rcpt-name { margin:0; font-size:18px; font-weight:700; line-height:1.25; overflow-wrap:anywhere; }
+.rcpt-when { margin:1px 0 0; font-size:12.5px; color:var(--text-3); }
+.rcpt-amount-block { margin:0; }
+.rcpt-amount { margin:0; font-size:40px; font-weight:750; letter-spacing:-1.2px; line-height:1.05; color:var(--text); }
+.rcpt-sim { margin:3px 0 0; font-size:11px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; color:var(--text-3); }
+.rcpt-details { margin:2px 0 0; }
+.rcpt-details>summary { list-style:none; display:inline-flex; align-items:center; gap:4px; min-height:44px; margin:0 0 -8px; padding:0 2px; font-size:13px; font-weight:650; color:var(--text-2); cursor:pointer; border-radius:var(--r-md); }
+.rcpt-details>summary::-webkit-details-marker { display:none; }
+.rcpt-details>summary::after { content:'›'; font-size:17px; line-height:1; transition:transform .15s; }
+.rcpt-details[open]>summary::after { transform:rotate(90deg); }
+.rcpt-details>summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.rcpt-details .receipt-lines { margin:8px 0 0; padding:2px 12px; }
+.rcpt-details .receipt-lines>div { padding:8px 0; font-size:13px; }
+.rcpt-details .receipt-lines dd.wrap { white-space:normal; overflow-wrap:anywhere; }
+.rcpt-credit { display:flex; align-items:center; gap:10px; margin:0; padding:8px 12px; background:var(--success-bg); border-radius:12px; }
+.rcpt-credit svg { width:18px; height:18px; flex:none; color:var(--success); }
+.rcpt-credit p { margin:0; min-width:0; }
+.rcpt-credit-main { display:block; font-size:14px; line-height:1.3; font-weight:500; color:var(--text); overflow-wrap:anywhere; }
+.rcpt-credit-main strong { color:var(--success); font-weight:750; }
+.rcpt-credit small { display:block; margin-top:1px; font-size:12px; line-height:1.3; color:var(--text-2); overflow-wrap:anywhere; }
+.rcpt .vouch-prompt--inline { margin:0; padding:12px; text-align:left; background:var(--surface); border:1px solid var(--border); border-radius:16px; box-shadow:none; }
+.rcpt .vouch-prompt--inline legend { margin-bottom:8px; }
+.rcpt .vouch-prompt--inline .button { margin-top:10px; min-height:48px; }
+.rcpt .text-button { min-height:44px; font-size:13.5px; padding:4px; }
+.rcpt>form>.button { margin-top:4px; }
+/* tags: emoji + label, equal chips */
+.tag-grid span { gap:6px; }
+.tag-grid i { width:18px; height:18px; flex:none; }
+.tag-emoji { flex:none; width:20px; font-size:17px; line-height:1; text-align:center; font-weight:400; }
+.tag-text { font-style:normal; min-width:0; }
+.rcpt .tag-grid span { min-height:44px; padding:4px 10px; font-size:13px; justify-content:flex-start; }
+.rcpt .tag-grid { gap:8px; }
+@media (max-height:700px) {
+  .rcpt { gap:8px; padding-top:2px; }
+  .rcpt-avatar { width:44px; height:44px; font-size:19px; }
+  .rcpt-amount { font-size:36px; }
+  .rcpt-details>summary { margin-bottom:-12px; }
+  .rcpt-credit { padding:6px 10px; }
+  .rcpt .vouch-prompt--inline { padding:10px; }
+  .rcpt .vouch-prompt--inline legend { margin-bottom:6px; }
+  .rcpt .vouch-prompt--inline .button { margin-top:8px; }
+}
+@media (min-width:561px) { .rcpt-amount { font-size:38px; } .rcpt { gap:10px; } }
+.rcpt .rcpt-name { color:var(--text); }
+.rcpt .rcpt-when { color:var(--text-3); }
+@media (min-height:780px) { .rcpt { gap:16px; padding-top:12px; } .rcpt-avatar { width:52px; height:52px; } .rcpt-amount-block { margin-top:4px; } }
+@media (min-width:561px) and (min-height:780px) { .rcpt { gap:12px; padding-top:6px; } .rcpt-avatar { width:48px; height:48px; } .rcpt-amount-block { margin-top:0; } }
+.rcpt .tag-text { white-space:nowrap; }
+@media (max-width:400px), (min-width:561px) {
+  .rcpt .vouch-prompt--inline { padding:10px; }
+  .rcpt .tag-grid { gap:6px; }
+  .rcpt .tag-grid span { gap:5px; padding:4px 8px; font-size:12.5px; }
+  .rcpt .tag-grid i { width:16px; height:16px; font-size:10px; }
+  .rcpt .tag-emoji { width:18px; font-size:16px; }
+}
+
+/* Receipt v4: one white card, centred composition, no breakdown (kept in Activity) */
+.rcpt { display:block; margin:4px 0 8px; padding:16px 16px 6px; text-align:center; background:var(--surface); border:1px solid var(--border); border-radius:20px; box-shadow:0 1px 2px rgba(13,29,46,.04); }
+.rcpt-top { display:grid; justify-items:center; gap:2px; }
+.rcpt-icon { width:40px; height:40px; display:grid; place-items:center; border-radius:50%; background:var(--success-bg); }
+.rcpt-icon svg { width:24px; height:24px; }
+.rcpt-icon polyline { stroke:var(--success); fill:none; }
+.rcpt-title { margin:6px 0 0; font-size:20px; font-weight:750; letter-spacing:-.3px; line-height:1.2; color:var(--text); }
+.rcpt-sim { margin:0; font-size:12.5px; color:var(--text-3); }
+.rcpt-merchant { display:flex; align-items:center; justify-content:center; gap:10px; margin:14px 0 0; }
+.rcpt-avatar { width:40px; height:40px; border-radius:12px; font-size:18px; flex:none; }
+.rcpt .rcpt-name { margin:0; min-width:0; font-size:18px; font-weight:700; line-height:1.2; text-align:left; color:var(--text); overflow-wrap:anywhere; }
+.rcpt .rcpt-amount { margin:6px 0 0; font-size:40px; font-weight:750; letter-spacing:-1.2px; line-height:1.05; color:var(--text); }
+.rcpt .rcpt-when { margin:4px 0 12px; font-size:13px; color:var(--text-3); }
+.rcpt-credit { display:flex; align-items:center; justify-content:center; gap:10px; margin:0 0 12px; padding:8px 12px; text-align:left; background:var(--success-bg); border-radius:12px; }
+.rcpt .vouch-prompt--inline { margin:0; padding:12px 0 0; border:0; border-top:1px solid var(--border); border-radius:0; background:none; box-shadow:none; text-align:left; }
+.rcpt .vouch-prompt--inline legend { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-bottom:10px; }
+.rcpt .vouch-prompt-title { font-size:16px; }
+.rcpt .vouch-prompt-opt { font-size:12px; }
+.rcpt .tag-grid { gap:8px; grid-auto-rows:1fr; }
+.rcpt .tag-grid span, .tag-grid span { position:relative; min-height:44px; padding:4px 28px 4px 10px; font-size:13px; gap:6px; justify-content:flex-start; }
+.tag-grid i { position:absolute; right:10px; top:50%; width:auto; height:auto; margin:0; background:none; transform:translateY(-50%); font-size:15px; font-weight:700; color:transparent; }
+.tag-grid input:checked+span i { background:none; color:var(--nets-red); }
+.rcpt .tag-text { white-space:nowrap; }
+.rcpt .vouch-prompt--inline .button { margin-top:12px; min-height:48px; }
+.rcpt .text-button { min-height:44px; font-size:13.5px; padding:4px; }
+.rcpt>form>.button { margin:4px 0; }
+@media (max-height:760px), (min-width:561px) {
+  .rcpt { padding:10px 14px 2px; margin-top:0; }
+  .rcpt-top { grid-template-columns:auto auto; justify-content:center; justify-items:start; column-gap:8px; row-gap:0; text-align:left; }
+  .rcpt-icon { grid-row:1 / span 2; width:34px; height:34px; align-self:center; }
+  .rcpt-icon svg { width:20px; height:20px; }
+  .rcpt-title { margin:0; font-size:18px; }
+  .rcpt-merchant { margin-top:8px; }
+  .rcpt-avatar { width:36px; height:36px; font-size:16px; }
+  .rcpt .rcpt-amount { font-size:36px; margin-top:2px; }
+  .rcpt .rcpt-when { margin:2px 0 8px; }
+  .rcpt-credit { margin-bottom:8px; padding:6px 10px; }
+  .rcpt .vouch-prompt--inline { padding-top:8px; }
+  .rcpt .vouch-prompt--inline legend { margin-bottom:6px; }
+  .rcpt .vouch-prompt--inline .button { margin-top:8px; }
+}
+@media (min-width:561px) { .rcpt .rcpt-amount { font-size:36px; } }
+
+/* Receipt v5: ticket-style card that fills the screen — status band, centred body, torn edge, Vouch footer */
+.screen:has(.rc) { display:flex; flex-direction:column; padding-bottom:16px; }
+.rc { --rc-r:20px; position:relative; flex:1 1 auto; min-height:0; display:flex; flex-direction:column; margin:2px 0 0; background:var(--surface); border:1px solid var(--border); border-radius:var(--rc-r); box-shadow:0 1px 2px rgba(13,29,46,.04), 0 8px 24px -16px rgba(13,29,46,.18); text-align:center; }
+.rc-band { display:flex; align-items:center; gap:10px; padding:12px 16px; background:var(--success-bg); border-radius:calc(var(--rc-r) - 1px) calc(var(--rc-r) - 1px) 0 0; text-align:left; }
+.rc-tick { width:28px; height:28px; flex:none; display:grid; place-items:center; border-radius:50%; background:var(--success); }
+.rc-tick svg { width:18px; height:18px; }
+.rc-tick polyline { stroke:#fff; }
+.rc-title { margin:0; font-size:17px; font-weight:750; letter-spacing:-.2px; line-height:1.2; color:var(--text); }
+.rc-sim { margin-left:auto; font-size:10.5px; font-weight:700; letter-spacing:.6px; text-transform:uppercase; color:var(--success); text-align:right; line-height:1.2; }
+.rc-body { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:14px 16px 12px; }
+.rc-avatar { width:56px; height:56px; border-radius:16px; font-size:24px; flex:none; }
+.rc .rc-name { margin:10px 0 0; max-width:100%; font-size:20px; font-weight:700; line-height:1.2; color:var(--text); overflow-wrap:anywhere; }
+.rc .rc-amount { margin:8px 0 0; font-size:44px; font-weight:750; letter-spacing:-1.4px; line-height:1.05; color:var(--text); }
+.rc .rc-when { margin:4px 0 0; font-size:13px; color:var(--text-3); }
+.rc-credit { display:flex; align-items:center; gap:10px; width:100%; margin:14px 0 0; padding:9px 12px; text-align:left; background:var(--success-bg); border:1px solid rgba(47,125,87,.16); border-radius:12px; }
+.rc-credit svg { width:18px; height:18px; flex:none; color:var(--success); }
+.rc-credit p { margin:0; min-width:0; }
+.rc-credit-main { display:block; font-size:14px; line-height:1.3; color:var(--text); overflow-wrap:anywhere; }
+.rc-credit-main strong { color:var(--success); font-weight:750; }
+.rc-credit small { display:block; margin-top:1px; font-size:12px; line-height:1.3; color:var(--text-2); overflow-wrap:anywhere; }
+/* torn edge: dashed rule with half-circle notches into the page background */
+.rc-tear { position:relative; height:0; border-top:2px dashed var(--border); margin:0 14px; }
+.rc-tear::before, .rc-tear::after { content:''; position:absolute; top:-11px; width:20px; height:20px; border-radius:50%; background:var(--app-bg, #f4f5f7); border:1px solid var(--border); }
+.rc-tear::before { left:-25px; clip-path:inset(0 0 0 50%); }
+.rc-tear::after { right:-25px; clip-path:inset(0 50% 0 0); }
+.rc-foot { flex:none; padding:12px 16px 6px; text-align:left; }
+.rc-foot .vouch-prompt--inline { margin:0; padding:0; border:0; border-radius:0; background:none; box-shadow:none; text-align:left; }
+.rc-foot .vouch-prompt--inline legend { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-bottom:10px; }
+.rc-foot .vouch-prompt-title { font-size:16px; color:var(--text); }
+.rc-foot .vouch-prompt-opt { font-size:12px; color:var(--text-3); }
+.rc-foot .tag-grid { gap:8px; grid-auto-rows:1fr; }
+.rc-foot .tag-grid span { position:relative; min-height:44px; padding:4px 26px 4px 10px; gap:6px; font-size:13px; justify-content:flex-start; }
+.rc-foot .tag-grid i { position:absolute; right:9px; top:50%; width:auto; height:auto; transform:translateY(-50%); background:none; font-size:14px; font-weight:700; color:transparent; }
+.rc-foot .tag-grid input:checked+span i { color:var(--nets-red); }
+.rc-foot .tag-text { white-space:nowrap; }
+.rc-foot .vouch-prompt--inline .button, .rc-foot>form>.button { margin-top:12px; min-height:48px; }
+.rc-foot .text-button { min-height:44px; font-size:13.5px; padding:4px; }
+@media (max-height:700px) {
+  .rc-band { padding:8px 14px; }
+  .rc-body { padding:8px 14px 8px; }
+  .rc-avatar { width:40px; height:40px; font-size:18px; border-radius:12px; }
+  .rc .rc-name { margin-top:6px; font-size:18px; }
+  .rc .rc-amount { margin-top:4px; font-size:36px; }
+  .rc .rc-when { margin-top:2px; }
+  .rc-credit { margin-top:8px; padding:6px 10px; }
+  .rc-foot { padding:8px 14px 2px; }
+  .rc-foot .vouch-prompt--inline legend { margin-bottom:6px; }
+  .rc-foot .vouch-prompt--inline .button { margin-top:8px; }
+}
+@media (min-width:561px) { .rc .rc-amount { font-size:40px; } .rc-avatar { width:48px; height:48px; font-size:21px; } .rc .rc-name { margin-top:8px; } .rc-credit { margin-top:10px; } }
+@media (min-width:561px) { .rc-foot .tag-grid span { padding-left:8px; font-size:12.5px; } }
+.rc-band-text { min-width:0; }
+.rc-band .rc-sim { margin:1px 0 0; text-align:left; font-size:11px; letter-spacing:.5px; color:var(--success); }
+.rc-title { white-space:nowrap; }
+@media (min-height:800px) and (max-width:560px) {
+  .rc-avatar { width:64px; height:64px; font-size:28px; border-radius:18px; }
+  .rc .rc-name { font-size:22px; margin-top:12px; }
+  .rc .rc-amount { font-size:52px; margin-top:10px; }
+  .rc-credit { margin-top:20px; }
+}
+.rc { flex:1 0 auto; min-height:min-content; }
+.rc-body { min-height:auto; flex:1 0 auto; }

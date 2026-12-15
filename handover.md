@@ -1072,3 +1072,20 @@ sales lift or return-visit rates, durable storage, or multi-instance behaviour.
 - **Card copy:** live cards no longer repeat the distance or the simulated-offer sentence in the "why" line; the "Found for your ... search" label and the simulated-offer panel carry them.
 - **Tests:** PHOTO 0/A-B/C/customer/D-H/nocache, MAP 1-4 in `tests/smart-match-result.test.js`; BUDGET 1-2 in `tests/live-discovery.test.js`.
 
+
+## Unresolved intermittent test failures (recorded 2026-12-15)
+
+Two test files failed as whole files during full-suite runs (`node --test tests/*.test.js`) and passed when run alone. **Cause not established; do not assume timing flakiness.**
+
+| File | Where seen | What was captured |
+| --- | --- | --- |
+| `tests/edge-cases.test.js` | Full-suite runs during Task 4 (Scan demo QR) and Task 5 (payment-success): a file-level failure `✖ tests\edge-cases.test.js (≈5.4–5.6 s)` | Only the file-level line. The exact error text was **not captured** (output was filtered to `✖`/`ℹ` lines). |
+| `tests/profile-dietary.test.js` | One full-suite run during Task 5: `✖ tests\profile-dietary.test.js (≈1.7 s)` | Same: file-level line only, no error text. |
+
+Rerun results (file run alone): `edge-cases` 12 pass / 0 fail, `profile-dietary` 14 pass / 0 fail, three times each, plus a clean repeat full-suite run (448 pass; only the two baseline failures below).
+
+Related counts: the full-suite total varied between runs (e.g. 437 / 445 / 448 tests counted) while a file-level failure was present, consistent with a whole file failing to run rather than individual assertions failing.
+
+To investigate: run the full suite with the complete output saved to a file (do not filter) until it recurs, then read the error for the failing file. Suspects not yet tested: files sharing process-global state or ports when run in parallel, and the in-memory campaign/session stores.
+
+Known baseline failures (present before these changes): "Direct Scan gross sales, NETS-paid feed, merchant isolation and no success fee" (merchant-analytics) and "merchant results tab shows channel attribution chart" (journeys).

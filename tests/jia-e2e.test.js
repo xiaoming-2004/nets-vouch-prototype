@@ -191,9 +191,9 @@ test('Jia completes rejection → Choose this → Scan → Pay → Vouch → sha
   assert.equal(c.redemptionsToday, 1);
   assert.equal(c.platformFeeAccrued, c.platformFeePerAttributedPayment);
   const success = await jia.request('/payment-success/' + tx.id);
-  assert.match(success.html, /Payment successful/);
+  assert.match(success.html, /Payment complete/);
   assert.match(success.html, /\$8\.50/);
-  assert.match(success.html, /\+\$0\.50 Vouch Credit[^<]* earned/);
+  assert.match(success.html, /\+\$0\.50<\/strong> Vouch Credit[^<]* earned/);
   assert.match(success.html, /action="\/vouch\/[^\"]+"/);
   assert.match(success.html, /Not now/);
   await jia.request('/payment-success/' + tx.id);
@@ -207,7 +207,7 @@ test('Jia completes rejection → Choose this → Scan → Pay → Vouch → sha
   assert.equal((await jia.state()).demo.paymentVerifiedVouches.length, 1);
   assert.equal(vouch.transactionId, tx.id);
   assert.equal(vouch.merchantId, chosenId);
-  assert.equal(vouch.tagLabel, 'Worth It');
+  assert.equal(vouch.tagLabel, 'Worth it');
   const shared = await jia.request(created.location);
   assert.match(shared.html, /Payment-Verified Vouch/);
   assert.match(shared.html, /data-share-platform="whatsapp"/);
@@ -236,7 +236,7 @@ test('Jia completes rejection → Choose this → Scan → Pay → Vouch → sha
   assert.ok(!detail.html.includes(tx.id), 'detail should not surface an internal ID');
   const vouches = await jia.request('/profile/vouches');
   assert.match(vouches.html, /Payment-Verified/);
-  assert.match(vouches.html, /Worth It/);
+  assert.match(vouches.html, /Worth it/);
   assert.match(vouches.html, /Share again/);
   assert.match(vouches.html, new RegExp('/vouch/' + tx.id + '/success'));
   await jia.request('/profile/activity');

@@ -360,7 +360,7 @@ function parseFoursquareCuisineTags(categories) {
 }
 
 const vouchTags = [
-  { id: 'worth-it', label: 'Worth It' },
+  { id: 'worth-it', label: 'Worth it' },
   { id: 'tasty', label: 'Tasty' },
   { id: 'hidden-gem', label: 'Hidden gem' },
   { id: 'would-return', label: 'Would return' }

@@ -172,7 +172,7 @@ test('Jia Vouch → Darren link → claim → same-merchant scan/payment → rew
   assert.equal(c.metrics.sharedVouchClaims, 1);
 
   const firstReceipt = await receiver.request('/payment-success/' + paid.transaction.id);
-  assert.match(firstReceipt.html, /Payment successful/);
+  assert.match(firstReceipt.html, /Payment complete/);
   await receiver.request('/payment-success/' + paid.transaction.id);
   await receiver.request('/scan/payment', { journeyId: paid.journey.id, amount: '6.00' });
   assert.equal((await receiver.state()).transactions.length, 1);

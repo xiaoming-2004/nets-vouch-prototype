@@ -139,7 +139,7 @@ test('JOURNEY 1: no dietary restriction, full Smart Match to Vouch to Activity w
   // Receipt states a truthful, merchant-specific credit.
   const receipt = await v.request('/payment-success/' + tx.id);
   assert.match(receipt.html, /Paid with NETS/);
-  assert.match(receipt.html, /\+\$0\.50 Vouch Credit/);
+  assert.match(receipt.html, /\+\$0\.50<\/strong> Vouch Credit/);
   assert.match(receipt.html, /usable only at/);
   assert.doesNotMatch(receipt.html, /\bfree\b/i);
 
@@ -520,7 +520,7 @@ test('UI: a long merchant name and a long credit label stay constrained, not inj
   assert.equal(campaign('felicia-chicken-rice').rewardLabel, atLimit);
   const tx = await scanAndPay(v, 'felicia-chicken-rice', '6.00');
   const receipt = await v.request('/payment-success/' + tx.id);
-  assert.match(receipt.html, /\+\$0\.80 Vouch Credit towards a generous side dish portion earned/);
+  assert.match(receipt.html, /\+\$0\.80<\/strong> Vouch Credit towards a generous side dish portion earned/);
 
   // A label carrying markup is refused outright, so merchant text can never introduce an element.
   const markup = await v.request('/merchant/offer', {

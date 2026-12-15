@@ -130,7 +130,7 @@ test('customer screens describe the reward as a merchant-specific cash credit, n
   const tx = await pay(v, 'felicia-chicken-rice', '6.00');
   assert.equal(tx.merchantRewardEarned, 0.80);
   const receipt = await v.request('/payment-success/' + tx.id);
-  assert.match(receipt.html, /\+\$0\.80 Vouch Credit towards a side dish earned/);
+  assert.match(receipt.html, /\+\$0\.80<\/strong> Vouch Credit towards a side dish earned/);
   assert.match(receipt.html, /usable only at Felicia&#39;s Chicken Rice/);
   assert.doesNotMatch(receipt.html, /\bfree\b/i);
 
@@ -149,7 +149,7 @@ test('a reward amount edited after the label is chosen is shown, not the stale l
   const tx = await pay(v, 'felicia-chicken-rice', '6.00');
   assert.equal(tx.merchantRewardEarned, 1.30);
   const receipt = await v.request('/payment-success/' + tx.id);
-  assert.match(receipt.html, /\+\$1\.30 Vouch Credit towards a side dish earned/);
+  assert.match(receipt.html, /\+\$1\.30<\/strong> Vouch Credit towards a side dish earned/);
   assert.ok(!receipt.html.includes('$0.80'), 'no stale amount may survive in label text');
 });
 
