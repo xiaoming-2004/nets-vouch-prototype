@@ -1,7 +1,14 @@
 const rankingFixture = require('./ranking-fixture');
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { app, createInitialDemo, getNearbyMerchants, getSmartRecommendation, clearDiscoveryCache, resetMerchantCampaigns, safeAIReason, getMatchReasons } = require('../app');
+const { app, createInitialDemo, getNearbyMerchants, getSmartRecommendation: realGetSmartRecommendation, clearDiscoveryCache, resetMerchantCampaigns, safeAIReason, getMatchReasons } = require('../app');
+// The ranking machinery is still used for the curated demo pool; live Google results are ordered purely
+// by distance. These tests exercise the machinery with live-shaped fixtures, so they opt in explicitly.
+function getSmartRecommendation(profile, pool, rejected, feedback, demo, shown, options) {
+  return realGetSmartRecommendation(profile, pool, rejected, feedback, demo, shown, Object.assign({ useRanker: true }, options));
+}
+
 
 // Final Smart Match ranking: Groq -> deterministic rules. Candidates are
 // prepared by mocked Google discovery (so they are real normalised, campaign-registered merchants);
@@ -215,7 +222,7 @@ test('RANK L: the ranker receives factual price context; unknown stays unknown; 
   process.env.GROQ_API_KEY = 'test-groq';
   const calls = mockRankers({ groq: { merchantId: 'green-bowl', relevance: 'medium', budgetFit: 'within',
     reason: 'Its supplied category is a plausible fit.' } });
-  const result = await rank([within, over, unknown], 'spicy chicken', { budget: 10 });
+  const result = await rank([within, over, unknown], 'spicy chicken', { budget: 10, budgetActive: true, includeUnknownPrice: true });
   const listed = JSON.parse(promptOf(calls.groq[0]).split('Eligible merchants:\n')[1].split('\n\nOutput:')[0]);
   assert.equal(listed.find(function(m) { return m.id === 'felicia-chicken-rice'; }).price, '$8.90');
   assert.equal(listed.find(function(m) { return m.id === 'green-bowl'; }).price, 'unknown');
@@ -383,50 +390,6 @@ test('SERVER REASONS: useful factual fallback lines, never fabricated', function
     ['Best available match from the eligible nearby options']);
 });
 
-test('SERVER REASONS end-to-end: unsupported AI response uses cautious targeted fallback', async function() {
-  const server = await new Promise(function(resolve) {
-    const instance = app.listen(0, '127.0.0.1', function() { resolve(instance); });
-  });
-  const base = 'http://127.0.0.1:' + server.address().port;
-  try {
-    process.env.GOOGLE_PLACES_API_KEY = 'test-google';
-    process.env.GROQ_API_KEY = 'test-groq';
-    global.fetch = async function(url, init) {
-      const host = new URL(String(url)).hostname;
-      if (host === '127.0.0.1') return originalFetch(url, init);
-      if (host === 'places.googleapis.com') {
-        return { ok: true, status: 200, json: async function() { return { places: chickenPlaces }; } };
-      }
-      if (host === 'api.groq.com') {
-        return chatReply(JSON.stringify(Object.assign({}, chixPick, { reason: 'Famous for the best spicy chicken.' })));
-      }
-      return { ok: false, status: 404 };
-    };
-    let cookie = '';
-    const request = async function(path, body) {
-      const response = await originalFetch(base + path, { method: body ? 'POST' : 'GET', redirect: 'manual',
-        headers: Object.assign({ Cookie: cookie }, body ? { 'Content-Type': 'application/json' } : {}),
-        body: body ? JSON.stringify(body) : undefined });
-      const header = response.headers.get('set-cookie');
-      if (header) cookie = header.split(';')[0];
-      return response.text();
-    };
-    await request('/home');
-    await request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '10', craving: 'spicy crispy chicken' });
-    await request('/smart-match/location', ORIGIN);
-    const html = await request('/smart-match/result');
-    assert.match(html, /data-merchant-id="google-/);
-    assert.match(html, /merchant details are limited/);
-    // The card shows a "Why this match" line, but a rejected AI sentence never reaches it - the
-    // line falls back to the server's own factual reasons.
-    assert.ok(html.includes("result-why-text"));
-    assert.ok(!/Famous|best spicy/.test(html), 'the unsafe AI claim is not rendered anywhere');
-    assert.ok(!html.includes('AI Matched'), 'no AI badge without a safe AI reason');
-  } finally {
-    server.close();
-  }
-});
-
 // --- Travel time: the user's max-walking preference is a limit, never a claimed travel time ------
 
 const fourFingers = reasonMerchant({ id: 'google-4fingers', merchantName: '4Fingers Crispy Chicken',
@@ -502,3 +465,5 @@ test('SPEED: hung Groq ranker uses targeted fallback within the shared budget', 
   assert.equal(result.selectionSource, 'FALLBACK');
   assert.match(result.reason, /merchant details are limited/);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

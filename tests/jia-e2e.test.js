@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns, clearDiscoveryCache,
@@ -43,7 +44,7 @@ test.afterEach(function() {
   else process.env.FOURSQUARE_API_KEY = originalFoursquareKey;
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body, extraHeaders) {
@@ -340,6 +341,11 @@ test('rejecting from a loaded Google batch makes no extra provider request', asy
   let providerCalls = 0;
   global.fetch = async function(url) {
     assert.equal(new URL(String(url)).hostname, 'places.googleapis.com');
+    // Only discovery SEARCH requests count here. A Place Details photo lookup for the displayed place is
+    // a separate, per-place request (counted in live-discovery BUDGET 1) and is answered with no photos.
+    if (!/places:search(Nearby|Text)$/.test(new URL(String(url)).pathname)) {
+      return { ok: true, status: 200, json: async function() { return { photos: [] }; } };
+    }
     providerCalls += 1;
     return { ok: true, status: 200, json: async function() { return { places: places }; } };
   };
@@ -355,3 +361,5 @@ test('rejecting from a loaded Google batch makes no extra provider request', asy
   assert.equal(providerCalls, 1);
   assert.equal((await jia.request('/recommendation/accept', { merchantId: second })).location, '/scan');
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

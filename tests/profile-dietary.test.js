@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getDietaryMatchState, MATCH_STATE, getMerchantCampaigns, clearDiscoveryCache, clearSearchIntentCache, resetMerchantCampaigns } = require('../app');
@@ -36,7 +37,7 @@ test.afterEach(function() { global.fetch = originalFetch; });
 const ORIGIN = { latitude: 1.4428, longitude: 103.7854 };
 const M = 111195;
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(requestPath, body) {
@@ -219,14 +220,15 @@ test('SAVE 1: saving a dietary restriction changes only that field', async funct
   await v.request('/profile', { craving: 'laksa', moodCuisine: 'noodles', budget: '23',
     maxDistanceMinutes: '17', notifications: '' });
   const before = (await v.state()).demo.profile;
+  // 17 walking minutes entered through the legacy field is kept as an explicit 17 x 80 = 1,360 m limit.
   assert.deepEqual(before, { dietaryPreference: 'none', moodCuisine: 'noodles', craving: 'laksa',
-    budget: 23, maxDistanceMinutes: 17, notifications: false });
+    budget: 23, budgetActive: true, includeUnknownPrice: false, maxDistanceMetres: 1360, notifications: false });
 
   const saved = await v.request('/profile/dietary', { dietaryPreference: 'vegetarian' });
   assert.equal(saved.location, '/profile/dietary?saved=1');
   const after = (await v.state()).demo.profile;
   assert.deepEqual(after, { dietaryPreference: 'vegetarian', moodCuisine: 'noodles', craving: 'laksa',
-    budget: 23, maxDistanceMinutes: 17, notifications: false },
+    budget: 23, budgetActive: true, includeUnknownPrice: false, maxDistanceMetres: 1360, notifications: false },
     'only dietaryPreference changed');
 
   // The success state is visible and the saved value is pre-selected when reopened.
@@ -318,28 +320,23 @@ test('SAVE 5: changing the restriction clears a stale recommendation instead of 
 
 test('SAVE 6: the next Smart Match search uses the newly saved restriction', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
-  const calls = mockProviders({
-    nearby: [place('plain', 'Plain Eatery', 120)],
-    text: { 'halal food': [place('ext', 'External Stall', 240)] }
-  });
-  // One registered merchant lists Halal; the external results never can.
-  getMerchantCampaigns().forEach(function(c) {
-    c.dietaryCapabilities = { halal: c.merchantId === 'felicia-chicken-rice', vegetarian: false, vegan: false };
-  });
+  const calls = mockProviders({ nearby: [place('plain', 'Plain Eatery', 120), place('listed', 'Listed Eatery', 150)], text: {} });
+  getMerchantCampaigns().forEach(function(c) { c.dietaryCapabilities = { halal: false, vegetarian: false, vegan: false }; });
   const v = visitor();
   await v.request('/home');
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', craving: '', moodCuisine: 'any' });
   await v.request('/smart-match/location', ORIGIN);
-  await v.request('/smart-match/result');
-  assert.equal(calls.nearby, 1, '"none" performs normal discovery');
-  assert.deepEqual(calls.text, [], 'no dietary-targeted search while unrestricted');
-
+  const first = await v.request('/smart-match/result');
+  assert.match(first.html, /data-merchant-id="google-plain"/, '"none" shows the nearest place');
+  // A merchant declares Halal for THAT real Place ID; the unlisted place nearby can never be a match.
+  getMerchantCampaigns().find(function(c) { return c.merchantId === 'google-listed'; })
+    .dietaryCapabilities = { halal: true, vegetarian: false, vegan: false };
   await v.request('/profile/dietary', { dietaryPreference: 'halal' });
   const result = await v.request('/smart-match/result');
-  assert.deepEqual(calls.text, ['halal food'], 'the saved restriction drives the next discovery');
-  assert.match(result.html, /data-merchant-id="felicia-chicken-rice"/,
-    'only a merchant that listed Halal can be shown');
-  assert.ok(!result.html.includes('data-merchant-id="google-ext"'));
+  assert.deepEqual(calls.text, [], 'no dietary-targeted search is made: Google results are checked against declarations');
+  assert.match(result.html, /data-merchant-id="google-listed"/, 'only a place whose merchant listed Halal can be shown');
   assert.ok(!result.html.includes('data-merchant-id="google-plain"'));
+  assert.ok(!result.html.includes('felicia-chicken-rice'), 'curated fictional merchants never appear beside live results');
   assert.equal(calls.search.length, 0, 'and no dietary research of any kind runs');
 });
 
@@ -390,7 +387,7 @@ test('REFINE: the Smart Match refine form shows the restriction read-only and li
   assert.equal(profile.dietaryPreference, 'vegan', 'the refine form never resets the restriction');
   assert.equal(profile.craving, 'tofu');
   assert.equal(profile.budget, 12);
-  assert.equal(profile.maxDistanceMinutes, 15);
+  assert.equal(profile.maxDistanceMetres, 1200, '15 legacy walking minutes = an explicit 1,200 m limit');
   assert.equal(profile.notifications, true);
 });
 
@@ -425,3 +422,5 @@ test('NOTIFICATIONS: the Profile toggle flips only the notification setting', as
   await v.request('/profile/notifications', {});
   assert.equal((await v.state()).demo.profile.notifications, true);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

@@ -76,10 +76,11 @@ function initMerchantMap() {
   el.setAttribute('data-map-ready', '1');
   const map = L.map(el, {
     center: [lat, lng], zoom: 17,
-    zoomControl: false, scrollWheelZoom: false, attributionControl: false,
+    zoomControl: false, scrollWheelZoom: false, attributionControl: true,
     dragging: !L.Browser.mobile, tap: false
   });
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
   const pin = L.divIcon({ html: '<div class="map-pin"></div>', iconSize: [28, 36], iconAnchor: [14, 36], className: '' });
   const label = document.createElement('span');
   label.textContent = el.dataset.name;
@@ -106,58 +107,61 @@ function smartMatchDebug(message) { console.info('Smart Match: ' + message); }
 
 const matchRegion = document.querySelector('[data-match-region]');
 
-// Asks the device for its CURRENT position - never a cached one (maximumAge: 0) - every time a
-// new Smart Match discovery starts. Returns the coordinates, or null on any failure. Does NOT
-// silently fall back to a demo location; the caller decides what to show on failure.
+// The visitor's origin lives ONLY in this page's memory. It is posted in the body of each active
+// discovery request and is never stored by the server, put in a URL, or written to storage.
+//   { latitude, longitude, accuracy }  - the device position, or  { demo: true } - the demo location.
+let browserOrigin = null;
+let pendingOrigin = null;
+// Curated fictional merchants are used ONLY after an explicit tap on "Use demo merchants" (page memory only).
+let demoMerchantsChosen = false;
+
+// Asks the device for its CURRENT position - never a cached one (maximumAge: 0). Resolves the
+// coordinates and accuracy, or null on any failure. Never guesses a location on the user's behalf.
 function requestCurrentPosition() {
   return new Promise(function(resolve) {
     if (!navigator.geolocation) { smartMatchDebug('geolocation unsupported'); return resolve(null); }
     navigator.geolocation.getCurrentPosition(function(position) {
-      
-      // HACKATHON FIX: Laptops use IP triangulation (often 10km+ inaccurate in SG).
-      // If accuracy is worse than 1000m, reject it to prevent routing users to the wrong side of the country.
-      if (position.coords.accuracy > 1000) {
-        smartMatchDebug('geolocation accuracy too low (' + Math.round(position.coords.accuracy) + 'm). Rejecting.');
-        return resolve(null);
-      }
-      
       smartMatchDebug('geolocation success (accuracy: ' + Math.round(position.coords.accuracy) + 'm)');
-      resolve({ latitude: position.coords.latitude, longitude: position.coords.longitude });
-      
+      resolve({ latitude: position.coords.latitude, longitude: position.coords.longitude,
+        accuracy: Math.round(position.coords.accuracy) });
     }, function() { smartMatchDebug('geolocation denied/failed'); resolve(null); }, {
       enableHighAccuracy: true, maximumAge: 0, timeout: 10000
     });
   });
 }
 
-// Resolves true once THIS user's current device coordinates are stored server-side, or false if
-// geolocation failed and the caller must show an explicit retry/demo-location choice - it must
-// never guess a location on the user's behalf.
-async function prepareDiscoveryLocation() {
-  if (!matchRegion || matchRegion.dataset.locationReady === 'true') return true;
-  const location = await requestCurrentPosition();
-  if (!location) return false;
-  try {
-    const response = await fetch('/smart-match/location', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(location)
-    });
-    smartMatchDebug('location request status: ' + response.status);
-    // The location only counts as stored once the server accepted it.
-    if (!response.ok) return false;
-  } catch (error) { return false; }
-  matchRegion.dataset.locationReady = 'true';
-  return true;
+// 'ready' | 'needed' (no position) | 'imprecise' (accuracy worse than 1,000 m: the visitor chooses).
+async function prepareOrigin(forceNew) {
+  if (browserOrigin && !forceNew) return 'ready';
+  const position = await requestCurrentPosition();
+  if (!position) return 'needed';
+  if (position.accuracy > 1000) { pendingOrigin = position; return 'imprecise'; }
+  browserOrigin = position;
+  return 'ready';
+}
+
+function stateCard(icon, title, body, buttons) {
+  clearMatchingStages();
+  matchRegion.innerHTML = '<section class="card state-card reveal"><div class="state-icon" aria-hidden="true">' + icon +
+    '</div><h2>' + title + '</h2><p>' + body + '</p>' + buttons + '</section>';
+  matchRegion.setAttribute('aria-busy', 'false');
+}
+const PIN_ICON = '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>';
+
+function renderLocationImprecise() {
+  const metres = pendingOrigin ? pendingOrigin.accuracy : 0;
+  const canContinue = metres <= 5000;
+  stateCard(PIN_ICON, 'Location not precise enough',
+    'Your device could only place you within about ' + metres.toLocaleString('en-US') + ' m, so nearby distances would be unreliable.',
+    '<button class="button" type="button" data-retry-location>Try again</button>' +
+    (canContinue ? '<button class="text-button" type="button" data-continue-approx>Continue with approximate location</button>' : '') +
+    '<button class="text-button" type="button" data-use-demo-location>Use demo location</button>');
 }
 
 function renderLocationNeeded() {
-  clearMatchingStages();
-  matchRegion.innerHTML = '<section class="card state-card reveal"><div class="state-icon" aria-hidden="true">' +
-    '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></div>' +
-    '<h2>Location needed</h2><p>We use your location to find places nearby.</p>' +
+  stateCard(PIN_ICON, 'Location needed', 'We use your location to find places nearby.',
     '<button class="button" type="button" data-retry-location>Try again</button>' +
-    '<button class="text-button" type="button" data-use-demo-location>Use demo location</button></section>';
-  matchRegion.setAttribute('aria-busy', 'false');
+    '<button class="text-button" type="button" data-use-demo-location>Use demo location</button>');
 }
 
 // Loading copy only - no fake progress. If the match takes a while (e.g. preference checks),
@@ -182,54 +186,71 @@ function startMatchingStages() {
   }, 4000);
 }
 
-// Only an explicit tap on "Use demo location" may put Smart Match into the demo fallback -
-// it is never chosen automatically on the user's behalf.
-async function useDemoLocation() {
-  try {
-    const response = await fetch('/smart-match/location', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'fallback' })
-    });
-    if (!response.ok) { renderLocationNeeded(); return; }
-  } catch (error) { renderLocationNeeded(); return; }
-  matchRegion.dataset.locationReady = 'true';
+// Why a match could not be shown, with actions that restart discovery - never a bare "Return Home".
+// status 0 = the request never completed (server unreachable or the connection dropped).
+function renderLoadFailure(status) {
+  let title = 'We couldn’t load a match';
+  let body = 'The request did not complete (' + (status ? 'HTTP ' + status : 'no response from the server') + ').';
+  if (status === 0) body = 'Vouch couldn’t reach its server. Check that it is running, then try again.';
+  else if (status === 404 || status === 405) body = 'The server did not recognise the match request (HTTP ' + status + '). It may be running an older version of Vouch: restart it, then try again.';
+  else if (status === 400) body = 'The server rejected the location sent with the request (HTTP 400). Try again to share your location afresh.';
+  else if (status >= 500) body = 'The server hit an error while matching (HTTP ' + status + '). Try again.';
+  stateCard('<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>', title, body,
+    '<button class="button" type="button" data-retry-search>Try again</button>' +
+    '<button class="text-button" type="button" data-use-demo-location>Use demo location</button>' +
+    '<button class="text-button" type="button" data-use-demo-merchants>Use demo merchants (fictional)</button>' +
+    '<a class="text-button" href="/home">Return Home</a>');
+}
+
+// Only an explicit tap on "Use demo location" may put Smart Match at the demo location.
+function useDemoLocation() {
+  browserOrigin = { demo: true };
   loadMatch(false);
 }
 
-async function loadMatch(again) {
+async function loadMatch(again, extra) {
   if (!matchRegion) return;
   matchRegion.setAttribute('aria-busy', 'true');
   matchRegion.innerHTML = matchingMarkup(again);
   startMatchingStages();
-  const locationReady = await prepareDiscoveryLocation();
-  if (!locationReady) { renderLocationNeeded(); return; }
+  const origin = demoMerchantsChosen ? 'ready' : await prepareOrigin(false);
+  if (origin === 'needed') { renderLocationNeeded(); return; }
+  if (origin === 'imprecise') { renderLocationImprecise(); return; }
   try {
+    const payload = Object.assign({}, demoMerchantsChosen ? {} : browserOrigin, { fresh: !again }, demoMerchantsChosen ? { demoMerchants: true } : {}, extra || {});
     const results = await Promise.all([
-      fetch('/smart-match/result').then(function(response) {
+      fetch('/smart-match/result', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+      }).then(function(response) {
         smartMatchDebug('result request status: ' + response.status);
-        if (!response.ok) throw new Error('Unable to load match');
-        return response.text();
+        return response.text().then(function(text) { return { ok: response.ok, status: response.status, text: text }; });
       }),
       wait(2000)
     ]);
     clearMatchingStages();
-    matchRegion.innerHTML = results[0];
+    const reply = results[0];
+    // The server answers a failed match with its own recovery state (HTML with a specific reason and
+    // actions), even for a 500. Anything else that is not OK is a transport/version problem.
+    if (!reply.ok && reply.text.indexOf('class="card empty') === -1) { renderLoadFailure(reply.status); return; }
+    matchRegion.innerHTML = reply.text;
     const card = matchRegion.querySelector('[data-merchant-id]');
     smartMatchDebug('recommendation rendered: ' + (card ? 'yes (' + card.dataset.merchantId + ')' : 'no (empty state)'));
     initMerchantMap();
   } catch (error) {
     smartMatchDebug('load failed: ' + error.message);
-    clearMatchingStages();
-    matchRegion.innerHTML = '<section class="card state-card reveal"><div class="state-icon" aria-hidden="true">' +
-      '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg></div>' +
-      '<h2>Let’s try that again.</h2><p>We couldn’t load a match just now.</p><a class="button" href="/home">Return Home</a></section>';
+    renderLoadFailure(0);
   }
   matchRegion.setAttribute('aria-busy', 'false');
 }
 if (matchRegion) {
   matchRegion.addEventListener('click', function(event) {
-    if (event.target.closest('[data-retry-location]')) loadMatch(false);
+    if (event.target.closest('[data-retry-search]')) loadMatch(false);
+    else if (event.target.closest('[data-retry-location]')) { browserOrigin = null; loadMatch(false); }
+    else if (event.target.closest('[data-continue-approx]')) { browserOrigin = pendingOrigin; loadMatch(false); }
     else if (event.target.closest('[data-use-demo-location]')) useDemoLocation();
+    else if (event.target.closest('[data-use-demo-merchants]')) { demoMerchantsChosen = true; loadMatch(false); }
+    else if (event.target.closest('[data-use-live-merchants]')) { demoMerchantsChosen = false; loadMatch(false); }
+    else if (event.target.closest('[data-continue-anyway]')) loadMatch(false, { continueAnyway: true });
   });
 }
 if (document.querySelector('[data-load-match]')) loadMatch(location.search.includes('matching=again'));

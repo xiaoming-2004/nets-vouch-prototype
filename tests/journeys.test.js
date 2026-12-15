@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns, resetMerchantCampaigns, resetReferralCooldowns } = require('../app');
@@ -37,7 +38,7 @@ test.afterEach(function() {
   else process.env.FOURSQUARE_API_KEY = originalFoursquareKey;
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -207,7 +208,7 @@ test('Profile preferences still filter Smart Match', async function() {
     if (dietary !== 'none') assert.match(result.html, new RegExp(dietary, 'i'));
   }
   await v.request('/profile', { dietaryPreference: 'none', budget: '1', maxDistanceMinutes: '1' });
-  assert.match((await v.request('/smart-match/result')).html, /No nearby merchants clearly match/);
+  assert.match((await v.request('/smart-match/result')).html, /No nearby places found within your filters/);
 });
 
 test('Smart Match Scan accepts actual amount, merchant credit and optional Vouch', async function() {
@@ -736,3 +737,5 @@ test('merchant results tab shows channel attribution chart', async function() {
   assert.match(page.html, /chart-fill--vouch/);
   assert.match(page.html, /chart-fill--direct/);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

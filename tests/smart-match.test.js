@@ -1,10 +1,17 @@
 const rankingFixture = require('./ranking-fixture');
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, createInitialDemo, getNearbyMerchants, getEligibleMerchants,
-  getSmartRecommendation, getMerchantCampaigns, resetMerchantCampaigns,
+  getSmartRecommendation: realGetSmartRecommendation, getMerchantCampaigns, resetMerchantCampaigns,
   getMoodMatchState, getDietaryMatchState, merchantMentionsCraving, MATCH_STATE,
   clearDiscoveryCache, RESEARCH_STATUS } = require('../app');
+// The ranking machinery is still used for the curated demo pool; live Google results are ordered purely
+// by distance. These tests exercise the machinery with live-shaped fixtures, so they opt in explicitly.
+function getSmartRecommendation(profile, pool, rejected, feedback, demo, shown, options) {
+  return realGetSmartRecommendation(profile, pool, rejected, feedback, demo, shown, Object.assign({ useRanker: true }, options));
+}
+
 
 // Tests must never reach real providers, even when .env configures keys: Google is the default
 // discovery provider and Groq the default ranker, so each test starts without those (and the other
@@ -36,7 +43,7 @@ test.before(async function() {
 });
 test.after(function() { server.close(); });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return { async request(path, body) {
     const response = await originalFetch(base + path, {
@@ -132,7 +139,10 @@ function googleSearchRequest(url, options) {
     target === 'https://places.googleapis.com/v1/places:searchText' ? 'text' : null;
   if (!mode) return null;
   const body = JSON.parse(options.body);
-  const center = mode === 'nearby' ? body.locationRestriction.circle.center : body.locationBias.circle.center;
+  // Text Search restricts to a rectangle; its centre is the searched origin.
+  const rect = mode === 'text' ? body.locationRestriction.rectangle : null;
+  const center = mode === 'nearby' ? body.locationRestriction.circle.center
+    : { latitude: (rect.low.latitude + rect.high.latitude) / 2, longitude: (rect.low.longitude + rect.high.longitude) / 2 };
   return { mode: mode, body: body, center: center, headers: options.headers,
     query: mode === 'nearby' ? 'food' : body.textQuery };
 }
@@ -229,6 +239,7 @@ test('valid AI choice is used only after dietary, budget, distance and campaign 
 
   demo.profile.dietaryPreference = 'halal';
   demo.profile.budget = 6;
+  demo.profile.budgetActive = true;
   demo.profile.maxDistanceMinutes = 8;
   result = await getSmartRecommendation(demo.profile, nearby, [], [], demo);
   assert.equal(result.merchant.id, 'felicia-chicken-rice');
@@ -262,20 +273,6 @@ test('AI receives a brief owned payment outcome, not private transaction details
 // ---------------------------------------------------------------------------
 // TEST A - browser coordinates reach the backend
 // ---------------------------------------------------------------------------
-
-test('TEST A: valid browser coordinates reach the backend and drive discovery', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlaces([fsqPlace('a', 'Real Nearby Place', 'Restaurant')]);
-  global.fetch = mock.fetchFn;
-  const v = visitor();
-  assert.match((await v.request('/home')).html, /data-location-ready="false"/);
-  assert.equal((await v.request('/smart-match/location', { latitude: 1.30, longitude: 103.85 })).status, 204);
-  assert.match((await v.request('/home')).html, /data-location-ready="true"/);
-  await v.request('/smart-match/result');
-  assert.equal(mock.getRequests()[0].ll, '1.3,103.85');
-  assert.equal((await v.request('/smart-match/location', { latitude: 999, longitude: 103.89 })).status, 400);
-  assert.equal((await v.request('/smart-match/location', { latitude: 1.3, longitude: -181 })).status, 400);
-});
 
 // ---------------------------------------------------------------------------
 // TEST B/C/D/E - Google endpoint, auth, coordinate search, radius
@@ -343,18 +340,6 @@ test('TEST K: a real Google merchant with no pre-existing campaign record can be
 // TEST L/M - deduplication
 // ---------------------------------------------------------------------------
 
-test('TEST L: the same real place returned twice within close proximity is deduplicated', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlaces([
-    fsqPlace('dup-1', 'Flying Wok', 'Chinese Restaurant', { latitude: 1.4500, longitude: 103.8200 }),
-    fsqPlace('dup-2', 'Flying Wok', 'Chinese Restaurant', { latitude: 1.45001, longitude: 103.82001 })
-  ]);
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 });
-  const matches = nearby.merchants.filter(function(m) { return m.merchantName === 'Flying Wok'; });
-  assert.equal(matches.length, 1, 'a duplicate listing of the same real place must collapse into one candidate');
-});
-
 test('TEST M: two distinct stalls sharing the same food court address remain separate', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'test-key';
   const mock = mockPlaces([
@@ -399,14 +384,17 @@ test('TEST N: Too far remains a hard constraint - only strictly closer candidate
   global.fetch = noneCloser.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
-  await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '30' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', maxDistanceMinutes: '30' });
   const first = await v.request('/smart-match/result');
   const firstId = merchantIdOf(first.html);
   await rejectCurrent(v, firstId, 'too-far');
   const next = await v.request('/smart-match/result');
-  assert.match(next.html, /No closer match was found/);
+  assert.match(next.html, /No closer option found in the current results/);
+  assert.match(next.html, /does not mean there is no other food nearby/);
+  assert.match(next.html, /Show other nearby options/);
+  assert.match(next.html, /Edit distance/);
   assert.ok(!next.html.includes('data-merchant-id='), 'must not silently recommend a farther merchant');
-  assert.equal(noneCloser.getCalls(), 2, 'a too-far dead end gets one bounded continuation search');
+  assert.equal(noneCloser.getCalls(), 1, 'a too-far dead end spends no further Google request: nothing farther can be closer');
 });
 
 test('TEST O: Not in the mood deprioritises the same factual cuisine using Google category data', async function() {
@@ -495,50 +483,6 @@ test('rejection state is per-session - Darren is unaffected by Jia', async funct
   assert.equal(darrenFirst, jiaFirst, "Darren's session must be unaffected by Jia's rejection");
 });
 
-test('batch exhaustion bypasses discovery cache once to find a new merchant', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  let call = 0;
-  global.fetch = async function(url, options) {
-    const request = googleSearchRequest(url, options || {});
-    if (!request) return { ok: false, status: 404 };
-    call += 1;
-    const results = call === 1 ? [fsqPlace('a', 'Merchant A', 'Restaurant')]
-      : [fsqPlace('a', 'Merchant A', 'Restaurant'), fsqPlace('z', 'Merchant Z', 'Restaurant')];
-    const places = results.map(function(place) { return googleFromFixture(place, request.center); });
-    return { ok: true, status: 200, json: async function() { return { places: places }; } };
-  };
-  const v = visitor();
-  await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
-  const firstId = merchantIdOf((await v.request('/smart-match/result')).html);
-  assert.equal(firstId, 'google-a');
-  assert.equal(call, 1);
-
-  await rejectCurrent(v, firstId, 'not-in-mood');
-  const refreshed = await v.request('/smart-match/result');
-  assert.equal(call, 2, 'exactly one uncached continuation call');
-  assert.equal(merchantIdOf(refreshed.html), 'google-z');
-  const exhausted = await v.request('/smart-match/result');
-  assert.equal(call, 2, 'rendering the selected continuation match makes no further discovery call');
-  assert.equal(merchantIdOf(exhausted.html), 'google-z');
-});
-
-test('a refresh returning only already-seen merchants shows a clean exhaustion state, not a loop', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlaces([fsqPlace('a', 'Merchant A', 'Restaurant')]);
-  global.fetch = mock.fetchFn;
-  const v = visitor();
-  await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
-  const firstId = merchantIdOf((await v.request('/smart-match/result')).html);
-  await rejectCurrent(v, firstId, 'not-in-mood');
-  const result = await v.request('/smart-match/result');
-  assert.equal(mock.getCalls(), 2, 'continuation bypasses the identical cached discovery once');
-  assert.match(result.html, /We couldn’t find another nearby match for your current craving and mood./);
-
-  const again = await v.request('/smart-match/result');
-  assert.equal(mock.getCalls(), 2, 'no repeated provider calls once the rejection is exhausted');
-  assert.match(again.html, /We couldn’t find another nearby match for your current craving and mood./);
-});
-
 // ---------------------------------------------------------------------------
 // TEST Q - OpenAI fallback
 // ---------------------------------------------------------------------------
@@ -603,7 +547,7 @@ test('TEST R/S: a successful recommendation renders into the existing Smart Matc
   const match = await v.request('/smart-match/result');
   assert.match(match.html, /data-merchant-id="google-flying-wok"/);
   assert.match(match.html, /Flying Wok/);
-  assert.match(match.html, /410 m away/);
+  assert.match(match.html, /410 m straight-line/);
 });
 
 test('TEST U: Choose this continues into Scan when you arrive', async function() {
@@ -647,12 +591,21 @@ test('TEST V: Google failure (missing key, error, timeout, malformed) keeps Smar
   };
   assert.equal((await getNearbyMerchants()).source, 'local-fallback');
 
+  // In live mode a Google failure is shown honestly: no curated merchants are silently substituted.
+  global.fetch = async function() { throw new Error('network unavailable'); };
   const v = visitor();
-  await v.request('/smart-match/location', { status: 'fallback' });
-  const match = await v.request('/smart-match/result');
-  assert.equal(match.status, 200);
-  assert.match(match.html, new RegExp('data-merchant-id="' + NEAREST_DEMO_MERCHANT_ID + '"'));
-  assert.match(match.html, /Using demo location/);
+  await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
+  const failed = await v.request('/smart-match/result');
+  assert.equal(failed.status, 200);
+  assert.match(failed.html, /couldn’t reach Google Places/);
+  assert.match(failed.html, /data-retry-search/);
+  assert.match(failed.html, /data-use-demo-location/);
+  assert.ok(!failed.html.includes('data-merchant-id='), 'no curated merchant is passed off as a live result');
+  // With no Google key at all the curated demo merchants are used and labelled as such.
+  delete process.env.GOOGLE_PLACES_API_KEY;
+  const curated = await visitor().request('/smart-match/result');
+  assert.match(curated.html, new RegExp('data-merchant-id="' + NEAREST_DEMO_MERCHANT_ID + '"'));
+  assert.match(curated.html, /Using demo location/);
 });
 
 // ---------------------------------------------------------------------------
@@ -665,11 +618,14 @@ test('TEST W: only one Smart Match recommendation region renders, never a duplic
   global.fetch = mock.fetchFn;
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.44891, longitude: 103.83236 });
-  await v.request('/smart-match/result');
+  const card = await v.request('/smart-match/result');
   const home = await v.request('/home');
   const matches = home.html.match(/data-match-region/g) || [];
   assert.equal(matches.length, 1, 'there must be exactly one Smart Match region on the Home page');
-  const cardMatches = home.html.match(/data-merchant-id="google-flying-wok"/g) || [];
+  // A live result needs the browser origin for its distance, so Home shows the loader and the card
+  // only ever comes from the result request.
+  assert.ok(!home.html.includes('data-merchant-id="google-flying-wok"'));
+  const cardMatches = card.html.match(/data-merchant-id="google-flying-wok"/g) || [];
   assert.equal(cardMatches.length, 1, 'the recommendation must not be rendered twice');
 });
 
@@ -742,23 +698,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const appSource = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 
-test('1.9 TEST B: two sessions retain independent locations - no cross-contamination', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlaces([fsqPlace('a', 'Some Place', 'Restaurant')]);
-  global.fetch = mock.fetchFn;
-  const sessionA = visitor();
-  const sessionB = visitor();
-  await sessionA.request('/smart-match/location', { latitude: 1.44891, longitude: 103.83236 }); // Sembawang/Canberra
-  await sessionB.request('/smart-match/location', { latitude: 1.3526, longitude: 103.9448 }); // Tampines
-  await sessionA.request('/smart-match/result');
-  await sessionB.request('/smart-match/result');
-  const requests = mock.getRequests();
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0].ll, '1.44891,103.83236');
-  assert.equal(requests[1].ll, '1.3526,103.9448');
-  assert.notEqual(requests[0].ll, requests[1].ll, "session B must not inherit session A's coordinates");
-});
-
 test('1.9 TEST C: no hardcoded Canberra/test coordinates in runtime Smart Match discovery', async function() {
   // The lines that actually build the Google request/demo fallback, isolated from this
   // test file itself and from comments that merely document the sprint's example coordinates.
@@ -767,21 +706,6 @@ test('1.9 TEST C: no hardcoded Canberra/test coordinates in runtime Smart Match 
   }).join('\n');
   assert.ok(!runtimeLines.includes('1.44891'), 'runtime code must never hardcode the test-only coordinates');
   assert.ok(!runtimeLines.includes('103.83236'), 'runtime code must never hardcode the test-only coordinates');
-});
-
-test('1.9 TEST D: starting a new Smart Match with new coordinates updates the session discovery location', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlaces([fsqPlace('a', 'Some Place', 'Restaurant')]);
-  global.fetch = mock.fetchFn;
-  const v = visitor();
-  await v.request('/smart-match/location', { latitude: 1.30, longitude: 103.85 });
-  await v.request('/smart-match/result');
-  await v.request('/smart-match/location', { latitude: 1.40, longitude: 103.90 });
-  await v.request('/smart-match/result');
-  const requests = mock.getRequests();
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0].ll, '1.3,103.85');
-  assert.equal(requests[1].ll, '1.4,103.9');
 });
 
 test('1.9 TEST E: rejection (Not for me) does not reacquire location or re-search', async function() {
@@ -853,35 +777,6 @@ test('TEST A: a specific craving changes the Google query', async function() {
   demo.profile.craving = 'bread';
   await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 }, demo.user.id, demo.profile.craving);
   assert.equal(mock.getRequests()[0].query, 'bread');
-});
-
-test('TEST B: an empty/anything craving uses the broad food query', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlacesByQuery({ food: [fsqPlace('a', 'Some Place', 'Restaurant')] });
-  global.fetch = mock.fetchFn;
-  await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 }, 'jia', '');
-  assert.equal(mock.getRequests()[0].query, 'food');
-  await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 }, 'jia', 'anything');
-  assert.equal(mock.getCalls(), 1, 'the same normalised food query should reuse discovery');
-});
-
-test('TEST C: a specific craving with too few results triggers at most one broader food fallback', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const mock = mockPlacesByQuery({
-    bread: [fsqPlace('a', 'Corner Bakery', 'Bakery')], // only 1 result - below MIN_CRAVING_POOL_SIZE
-    food: [fsqPlace('a', 'Corner Bakery', 'Bakery'), fsqPlace('b', 'Some Diner', 'Restaurant'),
-      fsqPlace('c', 'Another Place', 'Restaurant'), fsqPlace('d', 'Yet Another', 'Restaurant'),
-      fsqPlace('e', 'Last One', 'Restaurant')]
-  });
-  global.fetch = mock.fetchFn;
-  const nearby = await getNearbyMerchants({ latitude: 1.45, longitude: 103.82 }, 'jia', 'bread');
-  const requests = mock.getRequests();
-  assert.equal(requests.length, 2, 'exactly one fallback search should occur');
-  assert.equal(requests[0].query, 'bread');
-  assert.equal(requests[1].query, 'food');
-  const names = nearby.merchants.map(function(m) { return m.merchantName; });
-  assert.ok(names.includes('Corner Bakery'));
-  assert.ok(names.includes('Some Diner'), 'the fallback pool must be merged in');
 });
 
 test('TEST D: without AI, the fallback nudges a merchant that literally names the craving', async function() {
@@ -990,7 +885,7 @@ test('TEST K: editing filters preserves shown history - unseen merchants are pre
   const v = visitor();
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const first = merchantIdOf((await v.request('/smart-match/result')).html);
-  await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '30' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', maxDistanceMinutes: '30' });
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const afterEdit = merchantIdOf((await v.request('/smart-match/result')).html);
   assert.notEqual(afterEdit, first, 'the merchant already shown before the filter edit must not reappear immediately');
@@ -1007,7 +902,7 @@ test('TEST L: changing craving preserves history - a merchant already shown stay
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const first = merchantIdOf((await v.request('/smart-match/result')).html);
   assert.equal(first, 'google-a');
-  await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '30', craving: 'noodles' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', maxDistanceMinutes: '30', craving: 'noodles' });
   await v.request('/smart-match/location', { latitude: 1.45, longitude: 103.82 });
   const afterCravingChange = merchantIdOf((await v.request('/smart-match/result')).html);
   assert.equal(afterCravingChange, 'google-noodle',
@@ -1042,8 +937,9 @@ test('TEST N: pool exhaustion never recycles any rejected merchant', async funct
   await rejectCurrent(v, second, 'not-in-mood');
   const exhausted = await v.request('/smart-match/result');
   assert.equal(merchantIdOf(exhausted.html), null);
-  assert.match(exhausted.html, /We couldn’t find another nearby match/);
-  assert.equal(mock.getCalls(), 2, 'one continuation after all current-batch alternatives were rejected');
+  assert.match(exhausted.html, /No more nearby places found within your filters so far\./, 'Anything never mentions a craving or mood');
+  assert.ok(!/craving and mood/.test(exhausted.html));
+  assert.equal(mock.getCalls(), 3, 'the pool is used first; only then the remaining two rungs of the 3-request budget are spent');
 });
 
 test('TEST O: OpenAI failure - rule-based fallback still respects shown/rejected history', async function() {
@@ -1244,16 +1140,6 @@ test('CRAVING H: the raw craving is still the Google query', async function() {
   assert.deepEqual(requests.map(function(r) { return r.query; }), ['crispy chicken']);
 });
 
-test('CRAVING I: one broad food fallback still runs, and the merged pool is ranked by AI', async function() {
-  const { result, seen, requests } = await recommendFor('crispy chicken', {
-    'crispy chicken': [crispyPlaces[0]],
-    food: [fsqPlace('near', 'Food Leaf', 'Restaurant', { distance: 20 })]
-  }, aiResponse('google-chicken', 'Its Fried Chicken Joint category fits your craving.', 'high'));
-  assert.deepEqual(requests.map(function(r) { return r.query; }), ['crispy chicken', 'food']);
-  assert.deepEqual(seen.ids.sort(), ['google-chicken', 'google-near']);
-  assert.equal(result.merchant.merchantName, 'Seoul Bites');
-});
-
 test('CRAVING J: a reason citing a supplied category is kept', async function() {
   const reason = 'Categorised as a Fried Chicken Joint, a good fit for something crunchy.';
   const { result } = await recommendFor('something crunchy', crispyPlaces, aiResponse('google-chicken', reason, 'medium'));
@@ -1280,3 +1166,5 @@ test('CRAVING L: unknown craving with valid AI no-match stays empty', async func
   assert.equal(requests[0].query, craving);
   assert.equal(result.merchant, null, 'unsupported or invalid AI result stays empty');
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

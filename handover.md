@@ -87,7 +87,7 @@ Files: `app.js` (discovery, eligibility, research, ranking, routes) · `request-
 ## 3.1 Pipeline (`GET /smart-match/result`)
 
 ```text
-Browser GPS (script.js, maximumAge 0) → POST /smart-match/location  (or ?lat=&lng= on the result URL)
+Browser GPS (script.js, maximumAge 0, kept in browser memory) → POST /smart-match/result (origin in the body; no location endpoint, no URL coordinates)
   no/invalid location → demo location (Republic Polytechnic, 1.4428,103.7854) + "Using demo location" notice
 ↓
 ONE request deadline created: 6 s (no restriction) / 15 s (Halal/Vegetarian/Vegan)
@@ -129,7 +129,7 @@ Card extras within ≤ 500 ms: owner photo lookup + Halal badge from EXISTING ev
 | Distance | Haversine straight-line metres, computed locally; `distanceMinutes = metres / 80` is used **only** for the walking-limit filter. UI shows metres (e.g. "603 m away"), never a walking time. |
 | Discovery cache | In-process `Map`, **15 min** TTL, max 200 entries; key = ~110 m bucket (lat/lng to 3 dp) + mode + normalised query/radius. Distances are recalculated per visitor on hits. Not shared across instances. |
 | Identity | Merchant id `google-<placeId>`; `providerPlaceId` = Google place ID |
-| Participation | `source: 'GOOGLE'`, `participationMode: 'DEMO_SIMULATED'` — real places are **not** confirmed NETS Vouch partners |
+| Participation | `source: 'GOOGLE'`, `participationMode: 'DEMO_SIMULATED'` — participation of real places has not been verified |
 
 **Call budget per discovery (Google):**
 
@@ -418,7 +418,7 @@ What exists **now**:
   - "Today's Vouch Credit earned ✓"
   - "offer ended"
 - **Buttons:** **Choose this** (→ `POST /recommendation/accept`); once accepted, **Scan when you arrive**.
-- **Edit filters** sheet: craving, dietary, mood, budget, walking distance.
+- **Edit filters** sheet: craving, dietary, mood, budget, maximum distance (m).
 - **Not for me** feedback sheet with rejection reasons: Too far / Costs too much / Not in the mood / Ate this recently.
 
 There is **no "Why this match" section** on the card; it was removed and tests assert its absence. `getMatchReasons` / `aiReason` are still computed but not rendered.
@@ -1046,3 +1046,14 @@ Roughly 5 minutes. Run `npm start`, open `http://localhost:3000`, and press **Re
 
 Do not claim during the demonstration: real NETS settlement, a production AI integration, measured
 sales lift or return-visit rates, durable storage, or multi-instance behaviour.
+
+## Smart Match continuation (Task 3A)
+
+- **Ordering:** live results are the nearest qualifying results returned by Google, sorted by unrounded straight-line metres then Place ID. Google returns at most 20 places per request; coverage is never claimed to be exhaustive.
+- **Too far:** `getSmartRecommendation` keeps only eligible pool places strictly closer than the rejected one (`applyDeterministicRejectionConstraint`). No learned radius or penalty exists in the live path. Food, dietary, budget and `includeUnknownPrice` are untouched.
+- **No closer place:** the empty state shows `noCloserMatch` ("No closer option found in the current results"), with *Show other nearby options* and *Edit distance*.
+- **Show other nearby options:** `POST /recommendation/other-options` sets `matchContinuation.skipCloser`, so the next pick ignores the closer-only rule. Pool first, then the remaining rungs inside the 3-request cap. Rejected IDs sit in `rejectedMerchantIds`.
+- **Empty-state metadata:** `searchNote` reports radius searched and requests used (N of 3). `describeFoodInput` is null for Anything, so no craving or mood wording appears.
+- **Live cards:** no Vouch count (`demoVouches` is 0); label "Simulated prototype offer. Merchant participation has not been verified."
+- **Tests:** CLOSER 1-5 in `tests/live-discovery.test.js`.
+- **Open (Stage 3B):** photos and a Google-rendered map; a Maps Embed API iframe needs an API key.

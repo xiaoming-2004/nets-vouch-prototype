@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -82,7 +83,7 @@ function mockGoogle(options) {
   return calls;
 }
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return { async request(requestPath, body) {
     const response = await originalFetch(base + requestPath, {
@@ -102,7 +103,7 @@ async function matched(location) {
   process.env.GOOGLE_PLACES_API_KEY = 'places-server-secret-9f2c';
   const v = visitor();
   await v.request('/home');
-  await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '10', craving: '', moodCuisine: 'any' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', craving: '', moodCuisine: 'any' });
   await v.request('/smart-match/location', location || USER);
   const page = await v.request('/smart-match/result');
   assert.equal(page.status, 200);
@@ -224,16 +225,20 @@ test('VOUCH I/J: the demo Vouch count is stable per merchant, in range, and diff
   assert.ok(counts.size > 20, 'different merchants produce different demo counts');
 });
 
-test('VOUCH K: no per-render randomness; the rendered count is identical across refreshes', async function() {
+test('VOUCH K: a live Google card shows NO simulated Vouch count; a curated demo card shows a stable one', async function() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'smart-match-result.js'), 'utf8');
   assert.ok(!/Math\.random/.test(source));
   mockGoogle({ photos: [] });
   const { v, html } = await matched();
-  const first = html.match(/(\d+) Vouches<\/span>/)[1];
-  const again = (await v.request('/home')).html.match(/(\d+) Vouches<\/span>/)[1];
-  assert.equal(first, again);
-  assert.equal(Number(first), result.demoVouchCount('google-' + PLACE_A));
+  assert.ok(!/Vouches<\/span>/.test(html), 'no simulated count on a real place');
+  assert.match(html, /Simulated prototype offer\. Merchant participation has not been verified\./);
   assert.ok(!/★|rating|Top rated|Most popular/i.test(html.split('data-merchant-id')[1]));
+  const demo = (await v.request('/smart-match/result', { demoMerchants: true, fresh: true })).html;
+  const id = demo.match(/data-merchant-id="([^"]+)"/)[1];
+  const first = demo.match(/(\d+) Vouches<\/span>/)[1];
+  const again = (await v.request('/smart-match/result', { demoMerchants: true })).html.match(/(\d+) Vouches<\/span>/)[1];
+  assert.equal(first, again);
+  assert.equal(Number(first), result.demoVouchCount(id));
 });
 
 test('VOUCH L: the demo Vouch count is display-only and never reaches ranking', function() {
@@ -263,20 +268,20 @@ test('MAP M/N/O/P/Q/R: tapping the map opens walking directions from the user to
   assert.equal(params(fsq.mapsUrl).get('destination_place_id'), null);
 });
 
-test('MAP S: the location map is in the card and the whole map is a Google Maps link', async function() {
+test('MAP S: a live Google result is attributed text with a Place ID link and no map from another provider', async function() {
   mockGoogle({ photos: [] });
   const { html } = await matched();
-  assert.match(html, /<div class="match-map" data-lat="1\.4473" data-lng="103\.7856" data-name="Neutral Noodle Stall"/);
-  const link = html.match(/<a class="match-map-open" href="([^"]+)"/);
-  assert.ok(link, 'overlay link covering the map');
+  // The Leaflet/OpenStreetMap map is not shown next to Google Places content: Google's terms for
+  // displaying Places content on a non-Google map could not be verified, so the result is textual.
+  assert.ok(!/class="match-map"/.test(html), 'no third-party map beside live Google content');
+  assert.match(html, /<span class="google-attribution" translate="no">Google Maps<\/span>/);
+  const link = html.match(/<a class="google-result-link" href="([^"]+)"/);
+  assert.ok(link, 'a link to the place on Google Maps');
   const href = link[1].replace(/&amp;/g, '&');
-  assert.equal(params(href).get('travelmode'), 'walking');
-  assert.equal(params(href).get('origin'), '1.4428,103.7854');
-  assert.equal(params(href).get('destination_place_id'), PLACE_A);
-  assert.match(html, /Open in Google Maps/);
+  assert.equal(params(href).get('query_place_id'), PLACE_A);
+  assert.equal(params(href).get('origin'), null, 'no visitor coordinates in the link');
   assert.ok(!/<iframe/.test(html), 'no embedded Google map or browser key needed');
-  const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
-  assert.match(css, /\.match-map-open \{ position:absolute; inset:0; z-index:1000;/, 'the link covers the whole map');
+  assert.match(html, /Hours not checked/);
 });
 
 test('MAP T/U: missing or malformed coordinates fail gracefully; no user location still opens Maps', function() {
@@ -291,7 +296,7 @@ test('MAP V: no map is loaded before a Smart Match result exists', async functio
   const v = visitor();
   const fresh = await v.request('/home');
   assert.ok(!/match-map|maps\/dir/.test(fresh.html));
-  await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '10', craving: '', moodCuisine: 'any' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', craving: '', moodCuisine: 'any' });
   const loading = await v.request('/home');
   assert.match(loading.html, /data-load-match/);
   assert.ok(!/match-map|maps\/dir/.test(loading.html));
@@ -312,8 +317,8 @@ test('HEADER: no "Your match"/"AI Matched" line; name, details and tags sit besi
   const { html } = await matched();
   assert.ok(!/Your match|AI Matched/.test(html));
   assert.match(html, /<div class="result-head">\s*<div class="result-photo is-empty">[\s\S]*<div class="result-info">\s*<h2 title="Neutral Noodle Stall">Neutral Noodle Stall<\/h2>/);
-  assert.match(html, /<p class="result-meta"><span class="result-lead">Noodle Shop<\/span><span class="result-distance">\d+ m away<\/span><\/p>/);
-  assert.match(html, /<p class="result-tags"><span class="result-vouches"/);
+  assert.match(html, /<p class="result-meta"><span class="result-lead">Noodle Shop<\/span><span class="result-distance">\d+ m straight-line<\/span><\/p>/);
+  assert.match(html, /<p class="result-tags"><\/p>/, "a live Google card carries no simulated Vouch count");
   const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
   // The thumbnail is a square sized from one token (so it can scale with the screen) rather than a
   // hardcoded pixel value; the text column matches its height.
@@ -329,7 +334,7 @@ test('HEADER: no "Your match"/"AI Matched" line; name, details and tags sit besi
 test('DIET BADGE: the badge states only what the registered merchant listed', async function() {
   const v = visitor();
   await v.request('/home');
-  await v.request('/profile', { dietaryPreference: 'halal', budget: '10', maxDistanceMinutes: '10', craving: '', moodCuisine: 'any' });
+  await v.request('/profile', { dietaryPreference: 'halal', budget: '', craving: '', moodCuisine: 'any' });
   await v.request('/smart-match/location', { status: 'fallback' });
   const halal = (await v.request('/smart-match/result')).html;
   // The shipped demo data lists Halal for this merchant, so the badge is simply "Halal".
@@ -352,9 +357,25 @@ test('DIET BADGE: no verification language survives anywhere in the result card'
 test('DIET BADGE: with no dietary preference the card shows no dietary badge and no lookup', async function() {
   const v = visitor();
   await v.request('/home');
-  await v.request('/profile', { dietaryPreference: 'none', budget: '10', maxDistanceMinutes: '10', craving: '', moodCuisine: 'any' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', craving: '', moodCuisine: 'any' });
   await v.request('/smart-match/location', { status: 'fallback' });
   const html = (await v.request('/smart-match/result')).html;
   assert.match(html, /data-merchant-id="/);
   assert.ok(!/diet-tag/.test(html), 'no dietary badge without an active preference');
+});
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }
+
+test('PLACE ID: no arbitrary length floor or character whitelist - only type, non-empty, safety and a size bound', function() {
+  const link = require('../smart-match-result').buildPlaceLink;
+  const merchant = function(id) { return { source: 'GOOGLE', providerPlaceId: id, merchantName: 'X' }; };
+  // Google documents no minimum, no maximum and no character set, so short, long and unusual IDs work.
+  for (const id of ['A', 'p1', 'ChIJrTLr-GyuEmsRBfy61i59si0', 'x'.repeat(900), 'abc.def~ghi:jkl']) {
+    assert.ok(link(merchant(id)), id.slice(0, 20));
+    assert.equal(new URL(link(merchant(id)).mapsUrl).searchParams.get('query_place_id'), id);
+  }
+  for (const id of ['', ' ', 'a b', 'a/b', 'a\nb', '..', '.', 'x'.repeat(1025), null, undefined, 42, {}]) {
+    assert.equal(link(merchant(id)), null, String(id).slice(0, 20));
+  }
+  assert.equal(link({ source: 'LOCAL', providerPlaceId: 'ChIJrTLr-GyuEmsRBfy61i59si0' }), null, 'only Google merchants');
 });

@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns, resetMerchantCampaigns } = require('../app');
@@ -39,7 +40,7 @@ test.beforeEach(async function() {
   await visitor().request('/reset-demo', {});
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -337,3 +338,5 @@ test('merchant dashboard refresh and invalid offer/claim URLs have no metric sid
   assert.equal(JSON.stringify({ metrics: c.metrics, redemptions: c.redemptionsToday,
     spend: c.rewardBudgetSpentToday, fee: c.platformFeeAccrued }), initial);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

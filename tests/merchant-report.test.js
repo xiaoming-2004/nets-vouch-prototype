@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -40,7 +41,7 @@ test.beforeEach(async function() {
   await visitor().request('/reset-demo', {});
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -337,3 +338,5 @@ test('Reset Demo clears the live report figures and leaves the illustrative base
   assert.match(html, /Gross sales<\/small><b>\$0\.00<\/b>/);
   assert.match(html, /Sample payments<\/small><b>494<\/b>/, 'the illustrative baseline survives reset');
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns, resetMerchantCampaigns, resetReferralCooldowns } = require('../app');
@@ -50,7 +51,7 @@ test.afterEach(function() {
   else process.env.FOURSQUARE_API_KEY = originalFoursquareKey;
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -253,3 +254,5 @@ test('Reset Demo invalidates old transactions; repeated resets stay clean; a new
   assert.ok(!activity.html.includes('$7.00'));
   assert.equal((await v.request('/transactions/' + fresh.id)).status, 200);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns, resetMerchantCampaigns, resetReferralCooldowns,
@@ -41,7 +42,7 @@ test.beforeEach(async function() {
 });
 test.afterEach(function() { global.fetch = originalFetch; });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -276,23 +277,35 @@ function mockDietaryProviders(options) {
 
 async function halalVisitor(v) {
   await v.request('/home');
-  await v.request('/profile', { dietaryPreference: 'halal', budget: '30', maxDistanceMinutes: '30' });
+  await v.request('/profile', { dietaryPreference: 'halal', budget: '', maxDistanceMinutes: '30' });
   // Give the session real browser coordinates so Google discovery is used rather than demo data.
-  await v.request('/location', { latitude: String(DIET_ORIGIN.latitude), longitude: String(DIET_ORIGIN.longitude) });
+  await v.request('/smart-match/location', { latitude: DIET_ORIGIN.latitude, longitude: DIET_ORIGIN.longitude });
 }
 
-test('JOURNEY 2: a Halal match is shown only when a registered merchant listed Halal', async function() {
-  process.env.GOOGLE_PLACES_API_KEY = 'test-google';
-  // External Google results can never be a dietary match; the registered merchant below listed Halal.
-  mockDietaryProviders({ places: [googlePlace('ext', 'Unlisted Stall', 150)] });
-  const campaign = getMerchantCampaigns().find(function(c) { return c.merchantId === 'felicia-chicken-rice'; });
+// A merchant that declared Halal for a real Google Place ID: the declaration lives on the campaign
+// keyed by that Place ID, so it applies only when Google returns the very same place.
+async function declareGoogleHalal(placeId) {
+  const w = visitor();
+  await w.request('/home');
+  await w.request('/profile', { dietaryPreference: 'none', budget: '', maxDistanceMinutes: '30' });
+  await w.request('/smart-match/location', { latitude: DIET_ORIGIN.latitude, longitude: DIET_ORIGIN.longitude });
+  await w.request('/smart-match/result');
+  const campaign = getMerchantCampaigns().find(function(c) { return c.merchantId === 'google-' + placeId; });
+  assert.ok(campaign, 'discovery registered a campaign for the Google place');
   campaign.dietaryCapabilities = { halal: true, vegetarian: false, vegan: false };
+}
+
+test('JOURNEY 2: a Halal match is shown only when a merchant declared Halal for that same Google place', async function() {
+  process.env.GOOGLE_PLACES_API_KEY = 'test-google';
+  mockDietaryProviders({ places: [googlePlace('listed', 'Listed Stall', 150), googlePlace('ext', 'Unlisted Stall', 100)] });
+  await declareGoogleHalal('listed');
   const v = visitor();
   await halalVisitor(v);
   const card = await v.request('/smart-match/result');
-  assert.equal(merchantIdFromCard(card.html), 'felicia-chicken-rice',
-    'only a merchant that listed Halal may be recommended');
+  assert.equal(merchantIdFromCard(card.html), 'google-listed',
+    'only a place whose merchant listed Halal may be recommended, though the unlisted one is nearer');
   assert.ok(!card.html.includes('Unlisted Stall'), 'an external listing is never shown as a dietary match');
+  assert.ok(!card.html.includes('felicia-chicken-rice'), 'no fictional curated merchant accompanies live results');
   assert.match(card.html, /diet-tag diet-tag--halal">Halal</);
   assert.match(card.html, /Dietary information provided by the merchant\./);
 });
@@ -315,14 +328,13 @@ test('JOURNEY 2c: a Halal search spends no research provider call and returns im
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
   process.env.TAVILY_API_KEY = 'test-tavily';
   const calls = mockDietaryProviders({ places: [googlePlace('ext', 'Unlisted Stall', 150)] });
-  const campaign = getMerchantCampaigns().find(function(c) { return c.merchantId === 'felicia-chicken-rice'; });
-  campaign.dietaryCapabilities = { halal: true, vegetarian: false, vegan: false };
+  await declareGoogleHalal('ext');
   const v = visitor();
   await halalVisitor(v);
   const started = Date.now();
   const card = await v.request('/smart-match/result');
   const elapsed = Date.now() - started;
-  assert.equal(merchantIdFromCard(card.html), 'felicia-chicken-rice');
+  assert.equal(merchantIdFromCard(card.html), 'google-ext');
   assert.equal(calls.search.length, 0, 'no Tavily dietary search exists any more');
   assert.ok(elapsed < 3000, 'and a dietary search is no slower than any other: ' + elapsed + ' ms');
 });
@@ -563,3 +575,5 @@ test('UI: the reward controls are a properly labelled, keyboard-reachable group'
   assert.ok(options.length >= 1, 'reward options must show the live amount with the credit label');
   assert.doesNotMatch(page.html.replace(/Reward labels must describe[\s\S]*?Nothing was saved\./, ''), /\bfree\b/i);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

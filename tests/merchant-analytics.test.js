@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns,
@@ -46,7 +47,7 @@ test.afterEach(function() {
   else process.env.FOURSQUARE_API_KEY = originalKey;
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -267,3 +268,5 @@ test('Reset Demo clears live merchant metrics and feed while preserving illustra
   assert.match(html, /Gross purchase sales<\/small><b>\$0\.00/);
   assert.ok(!html.includes('$5.37'));
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

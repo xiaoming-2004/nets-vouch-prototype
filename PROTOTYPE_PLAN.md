@@ -30,7 +30,7 @@ Rules filter what is possible:
 - Participating merchant and valid campaign.
 - Dietary preference.
 - Budget.
-- Maximum walking distance.
+- Maximum distance (metres, automatic up to 10,000 m).
 - Merchant and campaign availability.
 - Prior rejection in the current journey.
 

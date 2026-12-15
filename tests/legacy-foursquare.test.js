@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, resetMerchantCampaigns, clearDiscoveryCache } = require('../app');
@@ -17,7 +18,7 @@ test.after(() => { server.close(); keys.forEach(k => original[k] === undefined ?
 test.beforeEach(() => { keys.forEach(k => delete process.env[k]); clearDiscoveryCache(); resetMerchantCampaigns(); });
 test.afterEach(() => { global.fetch = realFetch; });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -70,9 +71,12 @@ test('LEGACY: a saved foursquare- merchant ID still resolves as the selected Sma
     demo.selectedMerchantId = 'foursquare-legacy-1';
     demo.hasSetPreferences = true;
   });
+  // A live merchant's distance needs the browser origin, so Home shows the loader and the result
+  // request (origin in the POST body) renders the saved selection.
   const home = await v.request('/home');
   assert.equal(home.status, 200);
-  assert.match(home.html, /Saved Noodle House/);
+  const result = await v.request('/smart-match/result', { latitude: 1.4428, longitude: 103.7854 });
+  assert.match(result.html, /Saved Noodle House/);
 });
 
 test('HEALTH: /health makes no external request and exposes no configuration', async () => {
@@ -108,3 +112,5 @@ test('NO PROVIDER: stale FOURSQUARE and OPENAI settings cause no Foursquare or O
   await v.request('/smart-match/result');
   assert.deepEqual(hosts, [], 'with no Google or Groq key, nothing external is contacted');
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

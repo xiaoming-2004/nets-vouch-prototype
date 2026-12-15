@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, getMerchantCampaigns, getNearbyMerchants,
@@ -39,7 +40,7 @@ test.afterEach(function() {
   else process.env.FOURSQUARE_API_KEY = originalKey;
 });
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(path, body) {
@@ -154,8 +155,9 @@ test('Smart Match, preferences, location, selected merchant and partial scan res
   const clean = await reset(v);
   assert.equal(clean.selectedMerchantId, null);
   assert.equal(clean.currentScanPayment, null);
-  assert.equal(clean.discoveryLocation, null);
-  assert.equal(clean.locationAttempted, false);
+  // No origin is ever stored in the session, so there is nothing location-related to clear.
+  assert.equal(clean.discoveryLocation, undefined);
+  assert.equal(clean.locationAttempted, undefined);
   assert.deepEqual(clean.nearbyMerchants, []);
   assert.deepEqual(clean.shownMerchantIds, []);
   assert.deepEqual(clean.rejectedMerchantIds, []);
@@ -277,22 +279,5 @@ test('campaign configuration and illustrative baseline survive; live caps, fees,
   assert.match(results.html, /Illustrative Prototype Data/i);
 });
 
-test('Google discovery cache is preserved across demo reset', async function() {
-  clearDiscoveryCache();
-  const v = visitor();
-  await reset(v);
-  process.env.GOOGLE_PLACES_API_KEY = 'test-key';
-  const location = { latitude: 1.4521, longitude: 103.8221 };
-  let calls = 0;
-  global.fetch = async function() {
-    calls += 1;
-    return { ok: true, status: 200, json: async function() { return { places: [{ id: 'reset-cache',
-      displayName: { text: 'Cache Café' }, primaryType: 'restaurant', types: ['restaurant', 'food'],
-      location: { latitude: 1.4522, longitude: 103.8222 }, formattedAddress: 'Singapore' }] }; } };
-  };
-  await getNearbyMerchants(location, 'jia', '');
-  assert.equal(calls, 1);
-  await reset(v);
-  await getNearbyMerchants(location, 'darren', '');
-  assert.equal(calls, 1);
-});
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

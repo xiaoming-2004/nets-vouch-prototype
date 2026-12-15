@@ -1,8 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createInitialDemo, getNearbyMerchants, getSmartRecommendation, clearDiscoveryCache, clearSearchIntentCache,
+const { createInitialDemo, getNearbyMerchants, getSmartRecommendation: realGetSmartRecommendation, clearDiscoveryCache, clearSearchIntentCache,
   resetMerchantCampaigns, getMerchantCampaigns, validateRankingResponseForTest: validate,
   buildRankingMessagesForTest: messages } = require('../app');
+// The ranking machinery is still used for the curated demo pool; live Google results are ordered purely
+// by distance. These tests exercise the machinery with live-shaped fixtures, so they opt in explicitly.
+function getSmartRecommendation(profile, pool, rejected, feedback, demo, shown, options) {
+  return realGetSmartRecommendation(profile, pool, rejected, feedback, demo, shown, Object.assign({ useRanker: true }, options));
+}
+
 const originalFetch = global.fetch;
 const keys = ['GOOGLE_PLACES_API_KEY', 'FOURSQUARE_API_KEY', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'PLACES_PROVIDER'];
 const env = Object.fromEntries(keys.map(k => [k, process.env[k]]));
@@ -43,38 +49,6 @@ async function rank(pool, p, response) {
   const demo = createInitialDemo('jia'); demo.profile = p;
   const result = await getSmartRecommendation(p, pool, [], [], demo, []);
   return { result, calls };
-}
-
-for (const provider of ['google']) {
-  for (const mood of ['rice', 'noodles', 'pasta', 'soup', 'bread']) {
-    test(`${provider}: ${mood} generic targeted result beats unrelated broad result, including AI failure`, async () => {
-      const p = profile({ moodCuisine: mood });
-      const { pool, queries } = await discover(p, provider);
-      const id = provider + '-target';
-      assert.equal(queries[0], mood);
-      assert.ok(pool.find(m => m.id === id).fromMoodSearch);
-      assert.ok(pool.find(m => m.id === provider + '-broad').fromNearbySearch);
-      const { result, calls } = await rank(pool, p, pick(id, 'not_applicable', 'medium'));
-      assert.equal(result.merchant.id, id, 'generic categories allow a cautious medium match');
-      assert.deepEqual(result.aiFits, { cravingFit: 'not_applicable', moodFit: 'medium', overallFit: 'medium' });
-      assert.equal(result.selectionSource, 'GROQ');
-      assert.ok(calls[0].max_tokens <= 600);
-      assert.deepEqual(Object.keys(calls[0].response_format.json_schema.schema.properties).sort(),
-        ['merchantId', 'cravingFit', 'moodFit', 'overallFit', 'reason'].sort());
-      assert.match(calls[0].messages[0].content, /cautious MEDIUM fit/);
-      assert.match(calls[0].messages[0].content, /Broad Nearby membership provides NO food-fit evidence/);
-      const fallback = (await rank(pool, p, 'fail')).result;
-      assert.equal(fallback.merchant.id, id);
-      assert.equal(fallback.selectionSource, 'FALLBACK');
-      assert.equal(fallback.aiFits, null);
-      assert.match(fallback.reason, /search; merchant details are limited/);
-      assert.ok(!fallback.reason.includes('serves'));
-      delete process.env.GROQ_API_KEY;
-      const demo = createInitialDemo('jia'); demo.profile = p;
-      const noKey = await getSmartRecommendation(p, pool, [], [], demo, []);
-      assert.equal(noKey.merchant.id, id, 'missing AI key also uses targeted retrieval');
-    });
-  }
 }
 
 for (const craving of ['chicken rice', 'something spicy', 'light breakfast', 'comfort food', 'fried chicken', 'something warm']) {
@@ -140,22 +114,6 @@ test('Both-input fallback can use one targeted input and discloses the other', a
   assert.match(result.reason, /Your mood could not be confirmed/);
 });
 
-test('Expanded and broad provenance remains distinct; duplicates retain original direct context', async () => {
-  const p = profile({ craving: 'comfort food' }); process.env.GROQ_API_KEY = 'mock';
-  process.env.GOOGLE_PLACES_API_KEY = 'mock';
-  global.fetch = async (url, init) => {
-    const body = JSON.parse(init.body);
-    if (String(url).includes('groq')) return chat({ searchQuery: 'comfort food warm meal', concepts: [] });
-    return { ok: true, json: async () => ({ places: body.textQuery === p.craving ? [googlePlace('original', 'Original', 'restaurant', 200)] :
-      [googlePlace('original', 'Original', 'restaurant', 200), googlePlace('expanded', 'Expanded', 'restaurant', 100)] }) };
-  };
-  const { merchants } = await getNearbyMerchants(origin, 'jia', p.craving, 10, 'none', 'any');
-  const original = merchants.find(m => m.id === 'google-original'); const expanded = merchants.find(m => m.id === 'google-expanded');
-  assert.equal(original.fromCravingSearch, true); assert.equal(original.fromExpandedSearch, true);
-  assert.equal(expanded.fromExpandedSearch, true); assert.ok(!expanded.fromCravingSearch);
-  assert.equal((await rank(merchants, p, 'fail')).result.merchant.id, original.id, 'fallback prefers exact search, not nearer expansion');
-});
-
 test('Anything without craving retains ordinary nearby AI ranking and fallback', async () => {
   const p = profile(); const { pool } = await discover(p);
   const { result } = await rank(pool, p, pick('google-broad', 'not_applicable', 'not_applicable', 'high', 'Mala Corner is the nearest eligible restaurant.'));
@@ -163,15 +121,16 @@ test('Anything without craving retains ordinary nearby AI ranking and fallback',
   assert.equal((await rank(pool, p, 'fail')).result.merchant.id, 'google-broad');
 });
 
+
 test('Compact validation rejects invalid IDs, fits, absent-input fits, low picks, constraints and invented facts', async () => {
-  const p = profile({ moodCuisine: 'rice' }); const { pool } = await discover(p);
+  const p = profile({ moodCuisine: 'rice', budget: 10, budgetActive: true, includeUnknownPrice: true }); const { pool } = await discover(p);
   const response = pick('google-target', 'not_applicable', 'medium');
   for (const override of [{ merchantId: 'invented' }, { moodFit: 'great' }, { cravingFit: 'high' },
     { moodFit: 'low' }, { overallFit: 'low' }, { evidence: [] }]) {
     assert.throws(() => validate(JSON.stringify({ ...response, ...override }), pool, p), JSON.stringify(override));
   }
   const target = pool.find(m => m.id === response.merchantId);
-  assert.throws(() => validate(JSON.stringify(response), pool.map(m => m.id === target.id ? { ...m, distanceMetres: 9999 } : m), p));
+  assert.throws(() => validate(JSON.stringify(response), pool.map(m => m.id === target.id ? { ...m, distanceMetres: 20000, distanceExact: 20000 } : m), p));
   assert.throws(() => validate(JSON.stringify(response), pool.map(m => m.id === target.id ? { ...m, price: 99 } : m), p));
   assert.throws(() => validate(JSON.stringify(response), pool, { ...p, dietaryPreference: 'halal' }));
   assert.equal(validate(JSON.stringify(response), pool, p).moodFit, 'medium', 'no exact evidence arrays needed');

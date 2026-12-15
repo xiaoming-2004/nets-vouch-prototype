@@ -5,7 +5,7 @@
 </header>
 <% var headingTo = activeMerchantId ? merchants.find(function(m) { return m.id === activeMerchantId; }) : null; %>
 <% if (headingTo) { %><section class="heading-to"><span class="scan-merchant-mono" aria-hidden="true"><%= headingTo.merchantName.charAt(0) %></span><span><small>You're paying at</small><strong><%= headingTo.merchantName %></strong><em><%= headingTo.parentVenueName || headingTo.address %></em></span></section><% } %>
-<% if (error) { %><p class="error" role="alert">QR not recognised — try a participating merchant.</p><% } %>
+<% if (error) { %><p class="error" role="alert"><%= locals.errorMessage || 'QR not recognised — try a participating merchant.' %></p><% } %>
 
 <div class="camera-section">
   <div class="camera-frame" id="camera-frame">
@@ -51,7 +51,7 @@
       <span class="scan-merchant-mono"><%= m.merchantName.charAt(0) %></span>
       <span class="scan-merchant-info">
         <strong><%= m.merchantName %></strong>
-        <span><%= m.address %> · <%= m.distanceLabel || m.distanceMinutes + ' min' %></span>
+        <span><%= m.address %><%= m.distanceLabel ? ' · ' + m.distanceLabel : (m.distanceMinutes ? ' · ' + m.distanceMinutes + ' min' : '') %></span>
       </span>
       <svg class="scan-qr-btn" viewBox="0 0 100 100" width="32" height="32" aria-hidden="true">
         <rect x="4" y="4" width="34" height="34" rx="4" fill="none" stroke="currentColor" stroke-width="6"/>

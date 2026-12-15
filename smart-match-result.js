@@ -53,11 +53,22 @@ function toLatLng(point) {
   return latitude + ',' + longitude;
 }
 
+// Google documents a Place ID only as "a textual identifier" whose length varies, with no minimum or
+// maximum and no stated character set. So there is no length floor and no character whitelist here:
+// only what keeps the value safe as a URL path segment and as a resource-name part - a string, non-empty,
+// no whitespace, control characters or '/' - plus a generous size bound against abuse (our own limit,
+// not Google's).
+const PLACE_ID_MAX_LENGTH = 1024;
+function isUsablePlaceId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= PLACE_ID_MAX_LENGTH && id !== '.' && id !== '..' &&
+    !/[\s\x00-\x1f\x7f\/]/.test(id);
+}
+
 // Google's own Place ID - only for Google-sourced merchants, never the app's "google-" prefixed ID.
 function googlePlaceIdOf(merchant) {
   if (!merchant || merchant.source !== 'GOOGLE') return null;
   const id = merchant.providerPlaceId;
-  return typeof id === 'string' && /^[A-Za-z0-9_-]{10,}$/.test(id) ? id : null;
+  return isUsablePlaceId(id) ? id : null;
 }
 
 // origin: the visitor's current session coordinates, or null (unknown / demo data) - Google Maps
@@ -76,12 +87,27 @@ function buildWalkingDirections(origin, merchant) {
   return { mapsUrl: maps.href };
 }
 
+// Link to the place on Google Maps by Place ID. It carries no origin and needs no API key; the visitor's
+// own Google Maps decides where the route starts.
+function buildPlaceLink(merchant) {
+  const placeId = googlePlaceIdOf(merchant);
+  if (!placeId) return null;
+  const maps = new URL('https://www.google.com/maps/search/');
+  maps.searchParams.set('api', '1');
+  maps.searchParams.set('query', String((merchant && merchant.merchantName) || 'Restaurant'));
+  maps.searchParams.set('query_place_id', placeId);
+  return { mapsUrl: maps.href };
+}
+
 // ---------------------------------------------------------------------------
 // Merchant photo (Google Places API (New) - Place Details photos + Place Photos media)
 // ---------------------------------------------------------------------------
 function isPhotoOfPlace(name, placeId) {
-  return typeof name === 'string' && name.indexOf('places/' + placeId + '/photos/') === 0 &&
-    /^places\/[A-Za-z0-9_-]+\/photos\/[A-Za-z0-9_-]+$/.test(name);
+  if (typeof name !== 'string' || !isUsablePlaceId(placeId)) return false;
+  const prefix = 'places/' + placeId + '/photos/';
+  if (name.indexOf(prefix) !== 0) return false;
+  const reference = name.slice(prefix.length);
+  return isUsablePlaceId(reference);
 }
 
 function cleanAttributions(list) {
@@ -175,7 +201,7 @@ async function fetchMerchantPhotoBytes(merchant, apiKey) {
   const controller = new AbortController();
   const timeout = setTimeout(function() { controller.abort(); }, PHOTO_MEDIA_TIMEOUT_MS);
   try {
-    const url = PLACES_MEDIA_URL + photo.name + '/media?maxWidthPx=' + PHOTO_MAX_PX + '&maxHeightPx=' + PHOTO_MAX_PX;
+    const url = PLACES_MEDIA_URL + photo.name.split('/').map(encodeURIComponent).join('/') + '/media?maxWidthPx=' + PHOTO_MAX_PX + '&maxHeightPx=' + PHOTO_MAX_PX;
     const response = await fetch(url, { signal: controller.signal, headers: { 'X-Goog-Api-Key': apiKey } });
     const type = response.headers && response.headers.get ? response.headers.get('content-type') || '' : '';
     if (!response.ok || !/^image\//.test(type)) return null;
@@ -200,6 +226,7 @@ function clearMerchantPhotoCache() {
 module.exports = {
   demoVouchCount: demoVouchCount,
   buildWalkingDirections: buildWalkingDirections,
+  buildPlaceLink: buildPlaceLink,
   googlePlaceIdOf: googlePlaceIdOf,
   getCachedMerchantPhoto: getCachedMerchantPhoto,
   ensureMerchantPhoto: ensureMerchantPhoto,

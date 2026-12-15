@@ -1,4 +1,5 @@
 const rankingFixture = require('./ranking-fixture');
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { app, demoStore, createInitialDemo, getNearbyMerchants, getSmartRecommendation, getEligibleMerchants,
@@ -44,7 +45,7 @@ const M = 111195;
 // A curated platform merchant whose shipped data lists NOTHING, so every test sets its own options.
 const PLATFORM_ID = 'woodlands-noodle-bar';
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return { async request(path, body, form) {
     const response = await originalFetch(base + path, {
@@ -243,31 +244,25 @@ test('DIET 5: the customer card shows the listed option and the merchant-provide
 });
 
 // 6 --------------------------------------------------------------------------------------------
-test('DIET 6: a listed merchant outside the chosen walking distance is excluded', async function() {
+test('DIET 6: a declared Google place beyond the chosen distance is excluded, and no curated merchant joins live results', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
   clearAllCapabilities();
+  // A fictional curated merchant also lists Halal. It must never be merged into a live Google pool.
   setCapabilities(PLATFORM_ID, { halal: true });
-  // Live discovery returns a usable merchant, so the real pool is in play (not the offline demo
-  // fallback). The curated merchant sits near Woodlands.
-  mockProviders({ text: { 'halal food': [place('ext', 'External Stall', 150)] }, nearby: [] });
-  const near = await getNearbyMerchants(ORIGIN, 'jia', '', 30, 'halal');
-  const inRange = near.merchants.find(function(m) { return m.id === PLATFORM_ID; });
-  assert.ok(inRange, 'within the walking limit it is merged into the pool');
-  assert.ok(Number.isFinite(inRange.distanceMetres) && inRange.distanceMetres < 30 * 80,
-    'with the REAL distance from the visitor, not the curated placeholder');
-
-  // Same merchant, visitor far away and a 10-minute limit: it must not be offered at all. The live
-  // result is placed next to the FAR visitor so discovery still succeeds there.
+  mockProviders({ text: {}, nearby: [place('ext', 'External Stall', 150), place('farx', 'Far Away Stall', 5000)] });
+  await getNearbyMerchants(ORIGIN, 'jia', '', 30, 'none');          // registers a campaign for each real place
+  setCapabilities('google-ext', { halal: true });                    // declared for that exact Place ID
+  setCapabilities('google-farx', { halal: true });
   clearDiscoveryCache();
-  const faraway = { latitude: 1.2800, longitude: 103.8500 };
-  mockProviders({ text: { 'halal food': [{ id: 'ext', displayName: { text: 'External Stall' },
-    primaryType: 'restaurant', types: ['restaurant', 'food'], formattedAddress: '1 City Road, Singapore 059000',
-    location: { latitude: faraway.latitude + 150 / M, longitude: faraway.longitude } }] }, nearby: [] });
-  const far = await getNearbyMerchants(faraway, 'jia', '', 10, 'halal');
-  assert.ok(!far.merchants.some(function(m) { return m.id === PLATFORM_ID; }),
-    'beyond the walking limit it is not offered at all');
-  assert.ok(far.merchants.some(function(m) { return m.id === 'google-ext'; }),
-    'while the live results are unaffected');
+  const live = await getNearbyMerchants(ORIGIN, 'jia', '', 30, 'halal');
+  assert.ok(!live.merchants.some(function(m) { return m.id === PLATFORM_ID; }), 'a fictional merchant is never in a live pool');
+  const demo = createInitialDemo('jia');
+  demo.profile.dietaryPreference = 'halal';
+  demo.profile.maxDistanceMetres = 2400;
+  const eligible = getEligibleMerchants(demo.profile, live.merchants, [], demo).map(function(m) { return m.id; });
+  assert.deepEqual(eligible, ['google-ext'], 'declared and within range; the declared place 5 km away is excluded');
+  const inRange = live.merchants.find(function(m) { return m.id === 'google-ext'; });
+  assert.ok(Number.isFinite(inRange.distanceMetres) && inRange.distanceMetres < 2400);
 });
 
 // 7 --------------------------------------------------------------------------------------------
@@ -319,7 +314,10 @@ test('DIET 9: unrelated Smart Match ranking still works with no dietary preferen
   global.fetch = async function(url, init) {
     const body = init && init.body ? JSON.parse(init.body) : {};
     if (new URL(String(url)).hostname === 'api.groq.com') {
-      rankPrompt = body.messages.map(function(m) { return m.content; }).join('\n');
+      // The single interpretation call is allowed; anything else would be a ranking call.
+      if (!String(body.messages[0].content).startsWith('You turn a free-text food craving')) {
+        rankPrompt = body.messages.map(function(m) { return m.content; }).join('\n');
+      }
       return { ok: true, json: async function() {
         return { choices: [{ message: { content: JSON.stringify(rankingFixture({ merchantId: 'google-a', relevance: 'high',
           budgetFit: 'unknown', reason: 'Its Chicken Restaurant category fits your craving.' }, body.messages)) } }] };
@@ -332,10 +330,9 @@ test('DIET 9: unrelated Smart Match ranking still works with no dietary preferen
   demo.profile.maxDistanceMinutes = 30;
   const nearby = await getNearbyMerchants(ORIGIN, 'jia', 'crispy chicken', 30, 'none');
   const result = await getSmartRecommendation(demo.profile, nearby.merchants, [], [], demo, []);
-  assert.equal(result.merchant.id, 'google-a', 'craving ranking is untouched');
-  assert.equal(result.reason, 'Its Chicken Restaurant category fits your craving.');
-  assert.ok(rankPrompt.includes('crispy chicken'), 'the craving still reaches the ranker');
-  assert.ok(!/dietaryStatus":"verified/.test(rankPrompt), 'and no dietary verification claim is sent');
+  assert.equal(result.merchant.id, 'google-a', 'the nearest qualifying live result wins');
+  assert.equal(result.reason, null, 'live results are ordered by distance; no ranker reason exists');
+  assert.equal(rankPrompt, '', 'no ranking model is consulted for live results');
   assert.equal(base.tavily, 0);
 });
 
@@ -820,3 +817,5 @@ test('ISOLATION 6: Smart Match honours each merchant\'s own declaration, with no
   const veganGate = applyDietaryPolicyForTest(pool, 'vegan').candidates.map(function(m) { return m.id; });
   assert.ok(veganGate.includes(MERCHANT_B) && !veganGate.includes(MERCHANT_A), 'Vegan: ' + veganGate);
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

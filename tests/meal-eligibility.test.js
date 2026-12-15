@@ -1,7 +1,13 @@
 const rankingFixture = require('./ranking-fixture');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createInitialDemo, getNearbyMerchants, getSmartRecommendation, isMealMerchant, classifyMealEligibility, clearDiscoveryCache, clearSearchIntentCache, resetMerchantCampaigns } = require('../app');
+const { createInitialDemo, getNearbyMerchants, getSmartRecommendation: realGetSmartRecommendation, isMealMerchant, classifyMealEligibility, clearDiscoveryCache, clearSearchIntentCache, resetMerchantCampaigns } = require('../app');
+// The ranking machinery is still used for the curated demo pool; live Google results are ordered purely
+// by distance. These tests exercise the machinery with live-shaped fixtures, so they opt in explicitly.
+function getSmartRecommendation(profile, pool, rejected, feedback, demo, shown, options) {
+  return realGetSmartRecommendation(profile, pool, rejected, feedback, demo, shown, Object.assign({ useRanker: true }, options));
+}
+
 
 // Meal-merchant eligibility: Smart Match recommends a proper meal, so a place whose PRIMARY provider
 // type/category is coffee, tea, drinks, bakery, dessert or snacks never reaches ranking. Decided from
@@ -183,18 +189,6 @@ test('MEAL K: "spicy chicken" - a bakery is filtered before the ranker', async f
   const ids = listedCandidates(calls.groq[0]).map(function(m) { return m.id; });
   assert.ok(ids.includes('google-bake'), 'bakery is classified semantically rather than pre-excluded');
   assert.ok(ids.includes('google-chix') && ids.includes('google-generic'));
-});
-
-test('MEAL K2: a Text Search full of non-meal places triggers the broad Nearby fallback', async function() {
-  const { calls, result } = await discoverAndRank('bubble tea', {
-    text: [place('t1', 'Tea One', 'tea_house', 50), place('t2', 'Tea Two', 'cafe', 60), place('t3', 'Dessert', 'dessert_shop', 70)],
-    nearby: [place('meal', 'Meal Place', 'restaurant', 120)],
-    groq: { merchantId: 'google-meal', relevance: 'low', budgetFit: 'unknown', reason: 'Closest available fit.' }
-  });
-  assert.equal(calls.nearby, 1, 'zero usable meal merchants from Text Search -> one Nearby fallback');
-  assert.deepEqual(listedCandidates(calls.groq[0]).map(function(m) { return m.id; }), ['google-meal']);
-  assert.equal(result.merchant, null, 'no supplied facts support spicy chicken without AI');
-  assert.equal(result.reason, null, 'low fit stays empty');
 });
 
 test('MEAL L: an arbitrary craving reaches Google and Groq verbatim', async function() {

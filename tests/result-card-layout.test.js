@@ -1,3 +1,4 @@
+const { withBrowserOrigin } = require('./origin-client');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -48,7 +49,7 @@ const CLIENT_JS = function() {
   return fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'script.js'), 'utf8');
 };
 
-function visitor() {
+function rawVisitor() {
   let cookie = '';
   return {
     async request(requestPath, body) {
@@ -158,7 +159,10 @@ test('WHY 2: without an AI reason it composes up to three facts the data support
   const campaign = { rewardAmount: 0.8, rewardLabel: 'Vouch Credit' };
   assert.equal(
     buildMatchExplanation(profileFor({ moodCuisine: 'noodles' }), placesMerchant(), campaign, null, null),
-    'Matches your noodles mood, 179 m away and has a Vouch Credit today.');
+    'Matches your noodles mood, 179 m away and has a simulated Vouch Credit offer.');
+  assert.equal(
+    buildMatchExplanation(profileFor({ moodCuisine: 'noodles' }), placesMerchant({ id: 'felicia-chicken-rice', source: 'local-fallback', merchantName: 'Felicia' }), campaign, null, null)
+      .endsWith('and has a Vouch Credit today.'), true, 'a curated demo merchant keeps the original wording');
   // A registered merchant that listed Halal: the clause says the merchant listed it, never that it
   // was verified. ('felicia-chicken-rice' lists Halal in the shipped demo data.)
   const listed = placesMerchant({ id: 'felicia-chicken-rice', source: 'local-fallback' });
@@ -215,7 +219,7 @@ test('LAYOUT 2: the filter form is a closed-by-default overlay, not inline card 
   assert.match(html, /name="craving"/);
   assert.match(html, /name="moodCuisine"/);
   assert.match(html, /name="budget"/);
-  assert.match(html, /name="maxDistanceMinutes"/);
+  assert.match(html, /name="maxDistanceMetres"/);
   assert.match(html, /name="notifications"/);
   assert.match(html, /Dietary: <strong>No dietary restriction<\/strong>/);
   assert.match(html, /href="\/profile\/dietary">Change in Profile/);
@@ -377,7 +381,7 @@ async function providerCard(v, name) {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
   mockRealProvider(name);
   await v.request('/home');
-  await v.request('/profile', { dietaryPreference: 'none', budget: '30', maxDistanceMinutes: '30', craving: '', moodCuisine: 'any' });
+  await v.request('/profile', { dietaryPreference: 'none', budget: '', craving: '', moodCuisine: 'any' });
   await v.request('/smart-match/location', { latitude: 1.4428, longitude: 103.7854 });
   await v.request('/smart-match/result');          // warms the one photo lookup
   const result = await v.request('/smart-match/result');
@@ -392,7 +396,7 @@ test('LAYOUT 3d: a real provider result keeps every part inside the card', async
   assert.ok(!/diet-tag/.test(html), 'no dietary badge without an active preference');
   assert.match(html, /class="result-photo-credit">Photo: <a/, 'owner attribution is rendered');
   assert.match(html, /<img src="\/smart-match\/photo\//, 'the provider photo is rendered');
-  assert.ok(html.includes('data-address="' + PROVIDER_ADDRESS + '"'), 'the full address reaches the map');
+  assert.ok(html.includes('<p class="google-result-address">' + PROVIDER_ADDRESS + '</p>'), 'the full address is shown with the Google attribution');
   assert.match(html, /class="result-why-text" title="[^"]+"/, 'the composed explanation is rendered');
   assert.match(html, /Pay with NETS · Credit usable only at /);
   assert.match(html, /Choose this/);
@@ -470,7 +474,7 @@ test('LAYOUT 4b: the empty states keep their own explanations and inline filter 
   // An impossible budget empties the pool - the empty state is allowed to be as tall as it needs.
   await v.request('/profile', { budget: '1', maxDistanceMinutes: '1', craving: '', moodCuisine: 'any' });
   const empty = (await v.request('/smart-match/result')).html;
-  assert.match(empty, /No nearby merchants clearly match your current craving and mood./);
+  assert.match(empty, /No nearby places found within your filters\./);
   assert.match(empty, /Adjust filters/);
   assert.match(empty, /name="craving"/);
   assert.match(empty, /Dietary: <strong>No dietary restriction<\/strong>/);
@@ -479,3 +483,5 @@ test('LAYOUT 4b: the empty states keep their own explanations and inline filter 
   assert.match(css, /\.refine-prefs--flat \.refine-sheet \{ padding:/,
     'the empty state keeps its inline disclosure instead of an overlay');
 });
+
+function visitor() { return withBrowserOrigin(rawVisitor()); }

@@ -31,16 +31,27 @@ var noteInRow = locationNotice && !whyText;
 <% if (recommendation.itemName || noteInRow) { %>
 <p class="result-facts"><% if (recommendation.itemName) { %><span class="result-dish"><span class="result-dish-name">Try: <%= recommendation.itemName %></span><% if (recommendation.price !== null) { %><span class="result-dish-price">$<%= recommendation.price.toFixed(2) %></span><% } %></span><% } %><% if (noteInRow) { %><span class="result-note">Using demo location</span><% } %></p>
 <% } %>
-<% if (recommendation.coordinates) { %>
+<% if (display.liveGoogle) { %>
+<div class="google-result">
+<p class="google-result-address"><%= recommendation.address %></p>
+<% if (display.hoursNote) { %><p class="google-result-note"><%= display.hoursNote %></p><% } %>
+<% if (display.priceNote) { %><p class="google-result-note"><%= display.priceNote %></p><% } %>
+<% if (locals.accuracyNote) { %><p class="google-result-note"><%= accuracyNote %></p><% } %>
+<% if (display.walking) { %><a class="google-result-link" href="<%= display.walking.mapsUrl %>" target="_blank" rel="noopener noreferrer">View on Google Maps<span class="visually-hidden"> - <%= recommendation.merchantName %></span></a><% } %>
+<span class="google-attribution" translate="no">Google Maps</span>
+</div>
+<% } else if (recommendation.coordinates) { %>
 <div class="match-map-wrap">
 <div class="match-map" data-lat="<%= recommendation.coordinates.latitude %>" data-lng="<%= recommendation.coordinates.longitude %>" data-name="<%= recommendation.merchantName %>" data-address="<%= recommendation.address || '' %>"></div>
 <% if (display.walking) { %><a class="match-map-open" href="<%= display.walking.mapsUrl %>" target="_blank" rel="noopener noreferrer"><span class="match-map-hint">Open in Google Maps<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></span><span class="visually-hidden"> - walking directions to <%= recommendation.merchantName %></span></a><% } %>
 </div>
 <% } %>
 <% if (whyText) { %><p class="result-why"><span class="result-why-head"><span class="result-why-label">Why this match</span><% if (locationNotice) { %><span class="result-note">Using demo location</span><% } %></span><span class="result-why-text" title="<%= whyText %>"><%= whyText %></span></p><% } %>
+<% if (locals.demoMerchants) { %><p class="demo-merchant-label"><strong>Demo merchant (fictional)</strong> · not a real place near you. <button class="text-button" type="button" data-use-live-merchants>Back to live search</button></p><% } %>
 <% if (display.dietary) { %><p class="result-diet-note"><%= display.dietary.note %></p><% } %>
 <span class="result-flex-gap" aria-hidden="true"></span>
 <% if (campaign && dailyRewardEarned) { %><p class="reward earned">Today's <%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> earned ✓<small>You can still use your available <%= recommendation.merchantName %> Vouch Credit.</small></p><% } else if (campaign) { %><p class="reward"><%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> <small>Once daily · Spend $<%= campaign.minimumEligibleSpend.toFixed(2) %>+ · Pay with NETS · Credit usable only at <%= recommendation.merchantName %>.</small></p><% } else { %><p class="reward reward--ended" role="status">This offer has ended. Choose another spot.</p><% } %>
+<% if (campaign && display.liveGoogle) { %><p class="field-hint simulated-offer">Simulated prototype offer. Merchant participation has not been verified.</p><% } %>
 <% if (campaign && !recommendationAccepted) { %><form method="POST" action="/recommendation/accept" data-single-submit><input type="hidden" name="merchantId" value="<%= recommendation.id %>"><button class="button" type="submit">Choose this</button></form><% } %>
 <% if (campaign && recommendationAccepted) { %><a class="button" href="/scan">Scan when you arrive</a><% } %>
 <div class="result-secondary">
@@ -63,13 +74,15 @@ var noteInRow = locationNotice && !whyText;
 <span class="result-sheet-backdrop" data-sheet-backdrop></span>
 <div class="result-sheet-panel refine-sheet" role="group" aria-label="Edit Smart Match filters">
 <div class="result-sheet-head"><h3>Edit filters</h3><button class="sheet-close" type="button" data-sheet-close>Close</button></div>
-<p class="refine-chips"><span class="refine-chip"><%= dietaryLabel %></span><% if (profile.moodCuisine && profile.moodCuisine !== 'any') { %><span class="refine-chip">Mood: <%= moodCuisineLabel %></span><% } %><span class="refine-chip">≤ $<%= profile.budget %></span><span class="refine-chip"><%= profile.maxDistanceMinutes %> min</span></p>
+<p class="refine-chips"><span class="refine-chip"><%= dietaryLabel %></span><% if (profile.moodCuisine && profile.moodCuisine !== 'any') { %><span class="refine-chip">Mood: <%= moodCuisineLabel %></span><% } %><% if (budgetActive) { %><span class="refine-chip">≤ $<%= profile.budget %></span><% } %><span class="refine-chip"><%= distanceAutomatic ? 'Up to 10,000 m' : distanceLimitMetres.toLocaleString('en-US') + ' m' %></span></p>
 <form method="POST" action="/profile" class="form-stack">
 <label class="field">Craving<input name="craving" type="text" placeholder="e.g. chicken rice, something light…" maxlength="100" autocomplete="off" value="<%= profile.craving || '' %>"></label>
 <p class="field-hint">Dietary: <strong><%= dietaryLabel %></strong> · <a href="/profile/dietary">Change in Profile</a></p>
 <div class="field"><span class="field-label">Mood today</span><div class="mood-grid"><% moodCuisineOptions.forEach(function(opt) { %><label class="mood-chip"><input type="radio" name="moodCuisine" value="<%= opt.value %>" <%= opt.value === (profile.moodCuisine || 'any') ? 'checked' : '' %>><span><%= opt.label %></span></label><% }); %></div></div>
-<label class="field">Budget (max $)<input name="budget" type="number" min="1" max="100" step="1" value="<%= profile.budget %>"></label>
-<label class="field">Walking distance (max min)<input name="maxDistanceMinutes" type="number" min="1" max="60" step="1" value="<%= profile.maxDistanceMinutes %>"></label>
+<label class="field">Budget (max $, optional)<input name="budget" type="number" min="1" max="100" step="1" placeholder="No budget limit" value="<%= budgetActive ? profile.budget : '' %>"></label>
+<input type="hidden" name="includeUnknownPrice" value=""><label class="check-field"><input type="checkbox" name="includeUnknownPrice" value="on" <%= profile.includeUnknownPrice ? 'checked' : '' %>> Include places with unknown prices</label>
+<label class="field">Maximum distance (m)<input id="match-distance" name="maxDistanceMetres" type="number" inputmode="numeric" min="100" max="10000" step="50" list="distance-presets" placeholder="Automatic (up to 10,000 m)" value="<%= distanceAutomatic ? '' : distanceLimitMetres %>"></label>
+<datalist id="distance-presets"><option value="500"><option value="1000"><option value="2000"><option value="5000"></datalist>
 <input type="hidden" name="notifications" value="<%= profile.notifications ? 'on' : '' %>">
 <button class="button" type="submit">Apply &amp; find new match</button>
 </form>

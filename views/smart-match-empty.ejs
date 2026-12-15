@@ -1,26 +1,55 @@
 <section class="card empty reveal">
 <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 52 52" fill="none"><circle cx="22" cy="22" r="14" stroke-width="2.5" stroke-linecap="round"/><path d="m32 32 10 10" stroke-width="2.5" stroke-linecap="round"/><path d="M18 22h8M22 18v8" stroke-width="2" stroke-linecap="round"/></svg></div>
-<% if (typeof continuationExhausted !== 'undefined' && continuationExhausted) { %>
-<h2>We couldn’t find another nearby match for your current craving and mood.</h2>
-<% if (noCloserMatch) { %><p>No closer match was found within your current filters.</p><% } %>
-<% if (locationNotice) { %><p>Using demo location</p><% } %>
+<% if (clarification) { %>
+<h2>Let’s clarify your request</h2>
+<p><%= clarification.message %></p>
+<% if (clarification.canContinue) { %><button class="button" type="button" data-continue-anyway>Continue without checking</button><% } %>
+<% } else if (serverError) { %>
+<h2>Something went wrong on our side.</h2>
+<p>Your match could not be completed, and nothing has been substituted. Try again, or use the demo location or the fictional demo merchants.</p>
+<button class="button" type="button" data-retry-search>Try again</button>
+<button class="text-button" type="button" data-use-demo-location>Use demo location</button>
+<% } else if (providerUnavailable) { %>
+<h2>Live nearby search isn’t set up on this server.</h2>
+<p>Nothing has been substituted. You can try the demo merchants, which are fictional.</p>
+<% } else if (discoveryError) { %>
+<h2>We couldn’t reach Google Places just now.</h2>
+<% if (failureReason) { %><p><%= failureReason %></p><% } %>
+<p>Nothing has been substituted. Try again, use the demo location, or choose the fictional demo merchants.</p>
+<button class="button" type="button" data-retry-search>Try again</button>
+<button class="text-button" type="button" data-use-demo-location>Use demo location</button>
 <% } else if (noCloserMatch) { %>
-<h2>No closer matches available</h2>
+<h2>No closer option found in the current results</h2>
 <% if (locationNotice) { %><p>Using demo location</p><% } %>
-<p>No closer matches available in your current nearby results.</p>
-<form method="POST" action="/recommendation/try-again"><button class="button" type="submit">Try another match</button></form>
-<a class="text-button" href="/scan">Scan a merchant directly</a>
+<p>Vouch looked through the <%= poolCount %> place<%= poolCount === 1 ? '' : 's' %> returned so far for one closer than the place you passed on. That does not mean there is no other food nearby.</p>
+<form method="POST" action="/recommendation/other-options"><button class="button" type="submit">Show other nearby options</button></form>
+<a class="text-button" href="#match-distance">Edit distance</a>
+<% } else if (typeof continuationExhausted !== 'undefined' && continuationExhausted) { %>
+<h2><%= foodSummary ? 'We couldn’t find another nearby match for ' + foodSummary + '.' : 'No more nearby places found within your filters so far.' %></h2>
+<% if (locationNotice) { %><p>Using demo location</p><% } %>
+<p>That covers the places Google returned for this search. It is not proof that nothing else is nearby; change a filter below to search again.</p>
 <% } else if (typeof noDeclaredDietary !== 'undefined' && noDeclaredDietary) { %>
 <h2>No nearby merchants have listed this dietary option yet.</h2>
 <% if (locationNotice) { %><p>Using demo location</p><% } %>
 <p>Dietary options come from the merchants themselves, and none nearby has listed <%= dietaryLabel.toLowerCase() %> so far. You can widen your filters below.</p>
-<% } else { %>
-<h2>No nearby merchants clearly match your current craving and mood.</h2>
+<% } else if (unknownPriceExcluded && budgetValue) { %>
+<h2>Your $<%= budgetValue %> budget left no place to show.</h2>
 <% if (locationNotice) { %><p>Using demo location</p><% } %>
-<p>Try searching more places or updating what you feel like eating.</p>
+<p><%= unknownPriceExcluded %> nearby place<%= unknownPriceExcluded === 1 ? ' was' : 's were' %> found, but Google gives no prices, so none can be checked against your budget. You can include places with unknown prices; they will be labelled “Price unavailable · budget unverified”.</p>
+<form method="POST" action="/profile/include-unknown-price"><button class="button" type="submit">Include places with unknown prices</button></form>
+<% } else { %>
+<h2><%= foodSummary ? 'No nearby merchants clearly match ' + foodSummary + '.' : 'No nearby places found within your filters.' %></h2>
+<% if (locationNotice) { %><p>Using demo location</p><% } %>
+<p><%= foodSummary ? 'Try updating what you feel like eating, or widen your distance.' : 'Try widening your distance or changing a filter.' %></p>
 <% } %>
-<% if (profile) { %>
-<div class="refine-chips refine-chips--center"><span class="refine-chip"><%= profile.dietaryPreference === 'none' ? 'Any diet' : profile.dietaryPreference %></span><span class="refine-chip">≤ $<%= profile.budget %></span><span class="refine-chip"><%= profile.maxDistanceMinutes %> min</span></div>
+<% if (offerDemo) { %><p class="field-hint">Want to see how Vouch works anyway? The demo merchants are fictional and are not real places near you.</p>
+<button class="text-button" type="button" data-use-demo-merchants>Use demo merchants (fictional)</button><% } %>
+<% if (accuracyNote) { %><p class="field-hint"><%= accuracyNote %></p><% } %>
+<% if (unknownPriceExcluded && !(budgetValue && !clarification && !serverError && !providerUnavailable && !discoveryError && !(typeof continuationExhausted !== 'undefined' && continuationExhausted) && !noCloserMatch && !(typeof noDeclaredDietary !== 'undefined' && noDeclaredDietary))) { %><p>A budget is set, so <%= unknownPriceExcluded %> place<%= unknownPriceExcluded === 1 ? '' : 's' %> with no known price <%= unknownPriceExcluded === 1 ? 'was' : 'were' %> left out.</p>
+<form method="POST" action="/profile/include-unknown-price"><button class="button" type="submit">Include places with unknown prices</button></form><% } %>
+<% if (searchNote) { %><p class="field-hint"><%= searchNote %></p><% } %>
+<% if (profile && !discoveryError) { %>
+<div class="refine-chips refine-chips--center"><span class="refine-chip"><%= profile.dietaryPreference === 'none' ? 'Any diet' : profile.dietaryPreference %></span><% if (budgetActive) { %><span class="refine-chip">≤ $<%= profile.budget %></span><% } %><span class="refine-chip"><%= distanceAutomatic ? 'Up to 10,000 m' : distanceLimitMetres.toLocaleString('en-US') + ' m' %></span></div>
 <div class="empty-actions"><a class="text-button" href="#match-mood">Change mood</a><a class="text-button" href="#match-craving">Edit craving</a></div>
 <details open class="refine-prefs refine-prefs--flat">
 <summary class="refine-summary refine-summary--link">Adjust filters</summary>
@@ -29,13 +58,15 @@
 <label class="field">Craving<input id="match-craving" name="craving" type="text" placeholder="e.g. chicken rice, something light…" maxlength="100" autocomplete="off" value="<%= profile.craving || '' %>"></label>
 <label class="field">Mood today<select id="match-mood" name="moodCuisine"><% moodCuisineOptions.forEach(function(opt) { %><option value="<%= opt.value %>" <%= opt.value === (profile.moodCuisine || 'any') ? 'selected' : '' %>><%= opt.label %></option><% }); %></select></label>
 <p class="field-hint">Dietary: <strong><%= dietaryLabel %></strong> · <a href="/profile/dietary">Change in Profile</a></p>
-<label class="field">Budget (max $)<input name="budget" type="number" min="1" max="100" step="1" value="<%= profile.budget %>"></label>
-<label class="field">Walking distance (max min)<input name="maxDistanceMinutes" type="number" min="1" max="60" step="1" value="<%= profile.maxDistanceMinutes %>"></label>
+<label class="field">Budget (max $, optional)<input name="budget" type="number" min="1" max="100" step="1" placeholder="No budget limit" value="<%= budgetActive ? profile.budget : '' %>"></label>
+<input type="hidden" name="includeUnknownPrice" value=""><label class="check-field"><input type="checkbox" name="includeUnknownPrice" value="on" <%= profile.includeUnknownPrice ? 'checked' : '' %>> Include places with unknown prices</label>
+<label class="field">Maximum distance (m)<input id="match-distance" name="maxDistanceMetres" type="number" inputmode="numeric" min="100" max="10000" step="50" list="distance-presets" placeholder="Automatic (up to 10,000 m)" value="<%= distanceAutomatic ? '' : distanceLimitMetres %>"></label>
+<datalist id="distance-presets"><option value="500"><option value="1000"><option value="2000"><option value="5000"></datalist>
 <input type="hidden" name="notifications" value="<%= profile.notifications ? 'on' : '' %>">
 <button class="button" type="submit">Apply &amp; search again</button>
 </form>
 </div>
 </details>
 <% } %>
-<form method="POST" action="/recommendation/widen-distance"><button class="text-button" type="submit"><%= typeof continuationExhausted !== 'undefined' && continuationExhausted ? 'Search farther' : 'Search more places' %></button></form>
+<% if (!clarification && !discoveryError && !distanceAutomatic) { %><form method="POST" action="/recommendation/widen-distance"><button class="text-button" type="submit"><%= continuationExhausted ? 'Search farther' : 'Search more places' %></button></form><% } %>
 </section>
