@@ -74,8 +74,8 @@ form { margin:0; }
 .app-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 20px 10px; background:rgba(255,255,255,.86);
   border-bottom:.5px solid rgba(13,29,46,.08); z-index:2; }
 .brand { display:inline-flex; align-items:center; text-decoration:none; border-radius:8px; }
-.brand-logo { display:block; height:20px; width:auto; }
-.page-home .brand-logo { height:27px; }
+.brand-logo { display:block; height:26px; width:auto; }
+.page-home .brand-logo { height:34px; }
 .avatar { width:34px; height:34px; display:grid; place-items:center; flex:0 0 34px; background:var(--nets-navy); color:white; border-radius:50%; text-decoration:none; font-size:14px; font-weight:700; }
 .screen { min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; padding:18px 20px 28px; scrollbar-width:none; scroll-padding:12px 0 20px; }
 .screen::-webkit-scrollbar { display:none; }
@@ -532,7 +532,7 @@ fieldset.field>legend.field-label+* { clear:both; }
 
 /* ---------- Welcome + onboarding ---------- */
 .welcome-hero { text-align:center; padding:10px 0 24px; }
-.welcome-logo { display:block; width:min(240px,80%); height:auto; margin:6px auto 18px; animation:rise .3s ease; }
+.welcome-logo { display:block; width:min(170px,60%); height:auto; margin:6px auto 18px; animation:rise .3s ease; }
 .welcome-title { font-size:26px; letter-spacing:-.6px; margin-bottom:6px; }
 .welcome-tag { font-size:15px; color:var(--text-2); margin-bottom:0; }
 .feature-list { list-style:none; margin:0 0 24px; padding:4px 16px; display:grid; gap:0; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); }
