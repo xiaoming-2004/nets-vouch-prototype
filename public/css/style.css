@@ -1336,3 +1336,27 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 }
 .rc { flex:1 0 auto; min-height:min-content; }
 .rc-body { min-height:auto; flex:1 0 auto; }
+
+/* Home result: landscape map (a bit shorter), slightly larger offer panel, card anchored above the nav */
+.screen:has(.match-card) .match-card { flex:0 0 auto; margin-top:auto; max-height:none; }
+.screen:has(.match-card) .match-card .match-copy { flex:0 0 auto; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:0 0 auto; height:clamp(150px,21vh,190px); min-height:0; max-height:none; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) .google-map { height:100%; min-height:0; }
+.screen:has(.match-card) .match-card .reward { padding:14px 16px; margin-bottom:10px; font-size:17px; line-height:1.3; }
+.screen:has(.match-card) .match-card .reward small { font-size:13px; line-height:1.45; margin-top:4px; }
+@media (min-width:561px) {
+  .screen:has(.match-card) .google-map-wrap:not(.map-failed) { height:160px; max-height:none; }
+  .screen:has(.match-card) .match-card .reward { padding:10px 14px; font-size:16px; }
+  .screen:has(.match-card) .match-card .reward small { font-size:12.5px; margin-top:2px; }
+}
+@media (max-height:700px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { height:130px; } .screen:has(.match-card) .match-card .reward { padding:10px 14px; } }
+
+/* Home result v6: card sits right under the greeting and fills down to the nav; the map is a landscape
+   rectangle that grows with the space (never taller than ~70% of its width), spare room is spread evenly. */
+.screen:has(.match-card) .match-card { flex:1 1 auto; margin-top:0; container-type:inline-size; }
+.screen:has(.match-card) .match-card .match-copy { flex:1 1 auto; display:flex; flex-direction:column; justify-content:space-evenly; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:1 1 150px; height:auto; min-height:120px; max-height:min(68cqw, 280px); }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) .google-map { height:100%; min-height:0; }
+@media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:1 1 150px; height:auto; max-height:min(60cqw, 220px); } }
+@media (max-height:700px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { height:auto; flex-basis:120px; } }
+@media (max-height:700px) { .screen:has(.match-card) .match-card .match-copy { justify-content:flex-start; } .screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex-basis:110px; min-height:110px; } .screen:has(.match-card) .match-card .reward { padding:8px 14px; margin-bottom:6px; } }
