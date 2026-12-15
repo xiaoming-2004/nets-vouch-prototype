@@ -8,7 +8,7 @@ const { app, demoStore, getMerchantCampaigns, resetMerchantCampaigns, simulateSe
   createInitialDemo } = require('../app');
 
 const realFetch = global.fetch;
-const keys = ['GOOGLE_PLACES_API_KEY', 'GROQ_API_KEY', 'FOURSQUARE_API_KEY', 'OPENAI_API_KEY', 'TAVILY_API_KEY'];
+const keys = ['GOOGLE_PLACES_API_KEY', 'GROQ_API_KEY', 'FOURSQUARE_API_KEY', 'OPENAI_API_KEY', 'TAVILY_API_KEY', 'GOOGLE_PLACE_PHOTOS_ENABLED', 'GOOGLE_MAPS_BROWSER_KEY'];
 const savedEnv = Object.fromEntries(keys.map(function(k) { return [k, process.env[k]]; }));
 let server;
 let base;
@@ -87,6 +87,9 @@ function installGoogle(places, options) {
     }
     if (target.indexOf('places.googleapis.com/v1/places/') !== -1 && target.indexOf('/media') !== -1) {
       calls.media.push(target);
+      return { ok: true, status: 200, json: async function() { return { photoUri: 'https://lh3.googleusercontent.com/test-photo' }; } };
+    }
+    if (target.indexOf('https://lh3.googleusercontent.com/') === 0) {
       return { ok: true, status: 200, headers: { get: function() { return 'image/jpeg'; } },
         arrayBuffer: async function() { return Buffer.from('jpegbytes'); } };
     }
@@ -302,7 +305,7 @@ test('CLOSED 2: the result says "Hours not checked" and never invents opening ho
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   installGoogle([place('a', 'A', 100), place('b', 'B', 200)]);
   const card = await (await started()).result();
-  assert.match(card.html, /Hours not checked/);
+  assert.ok(!/Hours not checked/.test(card.html), 'the Details disclosure is gone from the card');
   assert.ok(!/open now|closes at|opens at/i.test(card.html));
 });
 
@@ -331,7 +334,8 @@ test('EVIDENCE 1: a generic type never confirms a dish; a specific type is repor
   const v = await started({ craving: 'ramen' });
   const first = await v.result();
   assert.equal(cardId(first.html), 'google-generic');
-  assert.match(first.html, /returned by Google for your search \(the dish is not confirmed\)/i);
+  assert.match(first.html, /for your “ramen” search\. Menu availability unconfirmed\./);
+  assert.ok(!/serves ramen|ramen restaurant<\/h2>/i.test(first.html.split('result-why')[0]), 'a generic type never confirms the dish');
   await v.request('/recommendation/reject', { merchantId: 'google-generic', reason: 'not-in-mood' });
   const second = await v.result({ fresh: false });
   assert.equal(cardId(second.html), 'google-typed');
@@ -547,8 +551,8 @@ test('PRIVACY 4: Home never renders a live result server-side, and two visitors 
   const w = await started();
   const elsewhere = { latitude: ORIGIN.latitude + 0.0005, longitude: ORIGIN.longitude };
   const close = await w.result({}, elsewhere);
-  const first = (await v.result()).html.match(/(\d+) m straight-line/)[1];
-  const second = close.html.match(/(\d+) m straight-line/)[1];
+  const first = (await v.result()).html.match(/≈(\d+) m away/)[1];
+  const second = close.html.match(/≈(\d+) m away/)[1];
   assert.notEqual(first, second, 'each request is computed from its own origin');
 });
 
@@ -556,7 +560,7 @@ test('PRIVACY 5: the Google Maps link is a Place ID link with no origin', async 
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   installGoogle([place('ChIJPLACE12345', 'Linked Place', 100), place('b', 'B', 200)]);
   const card = await (await started()).result();
-  const href = card.html.match(/class="google-result-link" href="([^"]+)"/)[1].replace(/&amp;/g, '&');
+  const href = card.html.match(/class="result-directions" href="([^"]+)"/)[1].replace(/&amp;/g, '&');
   const url = new URL(href);
   assert.equal(url.searchParams.get('query_place_id'), 'ChIJPLACE12345');
   assert.equal(url.searchParams.get('origin'), null);
@@ -569,7 +573,7 @@ test('LOCATION 1: accuracy - a precise fix shows no note, a rough one says so', 
   const precise = await (await started()).result({ accuracy: 30 });
   assert.ok(!/Location accuracy/.test(precise.html));
   const rough = await (await started()).result({ accuracy: 450 });
-  assert.match(rough.html, /Location accuracy about 450 m/);
+  assert.ok(!/Location accuracy/.test(rough.html), 'the accuracy note lived under the removed Details');
 });
 
 test('LOCATION 2: the demo location is explicit, labelled and searched at the demo origin', async function() {
@@ -894,6 +898,7 @@ test('SEPARATE 5: a partial Google failure keeps what was already found and neve
 test('BUDGET 1: per cycle - at most 3 search requests, 1 Place Details per displayed place, 1 media per photo, 1 interpretation', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   process.env.GROQ_API_KEY = 'g';
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
   const calls = installGoogle([place('ChIJplace0001', 'Cafe One', 2000), place('ChIJplace0002', 'Cafe Two', 2500), place('ChIJplace0003', 'Cafe Three', 9000)],
     { photos: true, groq: { searchQuery: 'cafe', cuisineTypes: [], dietary: null, venue: 'any', unrestricted: false } });
   const v = await started({ craving: 'cafe', budget: '1', includeUnknownPrice: 'on' });
@@ -903,8 +908,9 @@ test('BUDGET 1: per cycle - at most 3 search requests, 1 Place Details per displ
     const id = cardId(html);
     if (!id) break;
     shown.push(id);
-    const photo = html.match(/src="(\/smart-match\/photo\/[^"]+)"/);
-    if (photo) { await v.request(photo[1]); await v.request(photo[1]); }   // the browser may ask twice
+    assert.equal(calls.details.length, shown.length - 1, 'rendering a card makes no photo call');
+    const info = await v.request('/smart-match/photo-info/' + id);       // what the browser does after the card appears
+    if (info.status === 200) await v.request(JSON.parse(info.html).src);  // the image is fetched once
     await v.request('/recommendation/reject', { merchantId: id, reason: 'not-in-mood' });
     html = (await v.result({ fresh: false })).html;
   }
@@ -913,17 +919,23 @@ test('BUDGET 1: per cycle - at most 3 search requests, 1 Place Details per displ
   assert.equal(calls.groq.length, 1, 'interpretation calls: one for the whole cycle, none for Next closest');
   assert.equal(calls.details.length, 3, 'Place Details: exactly one per distinct displayed place');
   assert.deepEqual(calls.details.slice().sort(), ['ChIJplace0001', 'ChIJplace0002', 'ChIJplace0003']);
-  assert.equal(calls.media.length, 3, 'photo MEDIA: one per photo; a repeated browser fetch is served from cache');
+  assert.equal(calls.media.length, 3, 'photo MEDIA: one per photo image the browser fetches');
   assert.equal(calls.other.length, 0, 'no other provider is contacted');
 });
 
-test('BUDGET 2: Place Details and media are not requested for a result that is not shown, or for demo merchants', async function() {
+test('BUDGET 2: photo calls are zero by default, and only the displayed live place is ever looked up', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   const calls = installGoogle([place('ChIJplace0001', 'Cafe One', 300), place('ChIJplace0002', 'Cafe Two', 400), place('ChIJplace0003', 'Cafe Three', 500)], { photos: true });
   const v = await started();
-  await v.result();
+  const first = await v.result();
+  assert.ok(!/data-photo-lazy/.test(first.html));
+  assert.equal((await v.request('/smart-match/photo-info/' + cardId(first.html))).status, 204);
+  assert.equal(calls.details.length + calls.media.length, 0, 'GOOGLE_PLACE_PHOTOS_ENABLED defaults to off: zero photo calls');
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
+  assert.equal((await v.request('/smart-match/photo-info/google-ChIJplace0002')).status, 404, 'a place that is not displayed is never looked up');
+  assert.equal(calls.details.length, 0);
+  assert.equal((await v.request('/smart-match/photo-info/' + cardId(first.html))).status, 200);
   assert.equal(calls.details.length, 1, 'only the displayed place is looked up, not the whole pool');
-  assert.equal(calls.media.length, 0, 'media is fetched only when the browser asks for the image');
   await v.request('/smart-match/result', { demoMerchants: true, fresh: true });
   assert.equal(calls.details.length, 1, 'a fictional merchant never triggers a Google lookup');
 });
@@ -1330,7 +1342,7 @@ test('CLOSER 1: "Too far" on the nearest place says so honestly, keeps every set
   const first = await v.result();
   assert.equal(cardId(first.html), 'google-near');
   assert.ok(!/Vouches<\/span>/.test(first.html), 'no simulated Vouch count on a live card');
-  assert.match(first.html, /Simulated prototype offer\. Merchant participation has not been verified\./);
+  assert.ok(!/Simulated offer|Simulated prototype offer/.test(first.html), 'the simulated-offer label is removed from the card');
   assert.match(first.html, /Price unavailable · budget unverified/, 'the unknown-price opt-in is honoured');
   await rejectAs(v, 'google-near', 'too-far');
   const dead = await v.result({ fresh: false });
@@ -1438,8 +1450,8 @@ test('DISH 1: a typed dish makes one interpretation call and a Text Search only 
   assert.equal(calls.requests[0].body.textQuery, 'char siew rice', 'the specific dish is preserved');
   assert.equal(cardId(card.html), 'google-rd', 'a generic business name survives a relevant Google dish search');
   assert.match(card.html, /Closest matching result found/);
-  assert.match(card.html, /Found for your “char siew rice” search/);
-  assert.match(card.html, /menu availability unconfirmed/);
+  assert.match(card.html, /for your “char siew rice” search\./);
+  assert.match(card.html, /Menu availability unconfirmed/);
   assert.ok(!/serves char siew|menu confirmed/i.test(card.html), 'no dish is invented');
 });
 
@@ -1453,7 +1465,7 @@ test('DISH 2: paraphrases reach the same merchant when Google returns it, with t
     assert.ok(calls.requests[0], typed + ' made no Google request: ' + String(card.html).replace(/\s+/g,' ').slice(0,400));
     assert.equal(calls.requests[0].body.textQuery, query);
     assert.equal(cardId(card.html), 'google-rd', typed);
-    assert.match(card.html, new RegExp('Found for your “' + typed + '” search'));
+    assert.match(card.html, /result-why-text/, typed + ' still explains why it matched');
   }
 });
 
@@ -1464,7 +1476,7 @@ test('DISH 3: Anything works without any model call and says what it found', asy
   const card = await (await started()).result();
   assert.equal(calls.groq.length, 0);
   assert.match(card.html, /Closest matching result found/);
-  assert.match(card.html, /Found for your nearby food search/);
+  assert.match(card.html, /for your nearby food search/);
 });
 
 test('DISH 4: if the model is unavailable the dish and a dietary requirement are still preserved', async function() {

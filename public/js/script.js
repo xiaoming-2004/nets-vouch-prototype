@@ -100,6 +100,117 @@ function initMerchantMap() {
     .openPopup();
 }
 
+// ---------------------------------------------------------------------------
+// Google map for a real merchant (Maps JavaScript API). The page holds only the DESTINATION: the visitor's
+// origin never goes into the SDK URL, the map or the DOM. The SDK is loaded once and every card - including
+// one swapped in later by a match request - is initialised by initGoogleMap(). If the key is missing, the SDK
+// fails, auth fails or the quota is spent, the map is hidden and the card keeps its address and Maps link.
+//
+// Advanced markers need a map ID; Google's documented development ID "DEMO_MAP_ID" is used.
+// ---------------------------------------------------------------------------
+const GOOGLE_MAP_ID = 'DEMO_MAP_ID';
+const GOOGLE_MAPS_SDK_TIMEOUT_MS = 10000;
+let googleMapsSdk = null;
+let googleMapsFailed = false;
+
+function showMapFallback(el) {
+  el.hidden = true;
+  if (el.parentNode) el.parentNode.classList.add('map-failed');
+  const note = el.parentNode && el.parentNode.querySelector('[data-map-fallback]');
+  if (note) note.hidden = false;
+}
+
+function failAllGoogleMaps() {
+  googleMapsFailed = true;
+  document.querySelectorAll('.google-map').forEach(showMapFallback);
+}
+// Called by the Maps SDK when the key is rejected, restricted or out of quota.
+window.gm_authFailure = failAllGoogleMaps;
+
+function loadGoogleMapsSdk(key) {
+  if (googleMapsSdk) return googleMapsSdk;
+  googleMapsSdk = new Promise(function(resolve, reject) {
+    const timer = setTimeout(function() { reject(new Error('Maps SDK timed out')); }, GOOGLE_MAPS_SDK_TIMEOUT_MS);
+    window.__vouchGoogleMapsReady = function() { clearTimeout(timer); resolve(window.google.maps); };
+    const script = document.createElement('script');
+    script.async = true;
+    script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) +
+      '&loading=async&v=weekly&callback=__vouchGoogleMapsReady';
+    script.onerror = function() { clearTimeout(timer); reject(new Error('Maps SDK failed to load')); };
+    document.head.appendChild(script);
+  });
+  googleMapsSdk.catch(function() { googleMapsFailed = true; });
+  return googleMapsSdk;
+}
+
+async function initGoogleMap() {
+  const el = document.querySelector('.google-map:not([data-map-ready])');
+  if (!el) return;
+  el.setAttribute('data-map-ready', '1');
+  const lat = Number(el.dataset.lat);
+  const lng = Number(el.dataset.lng);
+  const key = el.dataset.mapKey;
+  if (googleMapsFailed || !key || !Number.isFinite(lat) || !Number.isFinite(lng)) return showMapFallback(el);
+  try {
+    await loadGoogleMapsSdk(key);
+    const maps = await google.maps.importLibrary('maps');
+    const marker = await google.maps.importLibrary('marker');
+    if (!el.isConnected) return;               // the card was replaced while the SDK was loading
+    const position = { lat: lat, lng: lng };
+    const map = new maps.Map(el, { center: position, zoom: 17, mapId: GOOGLE_MAP_ID, disableDefaultUI: true,
+      zoomControl: true, gestureHandling: 'cooperative', clickableIcons: false });
+    new marker.AdvancedMarkerElement({ map: map, position: position, title: el.dataset.name || '' });
+    el.setAttribute('data-map-state', 'ready');
+  } catch (error) {
+    if (el.isConnected) showMapFallback(el);
+  }
+  initGoogleMap();                              // a further uninitialised card, if any
+}
+
+// ---------------------------------------------------------------------------
+// Optional merchant photo. Only requested when the server marked the card (GOOGLE_PLACE_PHOTOS_ENABLED); the
+// card is already on screen with the initial-letter placeholder, which stays on any failure.
+// ---------------------------------------------------------------------------
+async function initMerchantPhoto() {
+  const box = document.querySelector('.result-photo[data-photo-lazy]:not([data-photo-started])');
+  if (!box) return;
+  box.setAttribute('data-photo-started', '1');
+  try {
+    const response = await fetch(box.dataset.photoLazy, { credentials: 'same-origin', cache: 'no-store' });
+    if (response.status !== 200) return;
+    const info = await response.json();
+    if (!info || typeof info.src !== 'string' || info.src.indexOf('/smart-match/photo/') !== 0 || !box.isConnected) return;
+    const img = document.createElement('img');
+    img.alt = box.dataset.photoAlt || '';
+    img.width = 72; img.height = 72; img.decoding = 'async';
+    img.onload = function() {
+      box.classList.remove('is-empty');
+      const credit = box.closest('.match-card') && box.closest('.match-card').querySelector('[data-photo-credit]');
+      if (credit && Array.isArray(info.attributions) && info.attributions.length) {
+        credit.textContent = 'Photo: ';
+        info.attributions.forEach(function(a, i) {
+          if (i) credit.appendChild(document.createTextNode(', '));
+          if (a.uri && /^https:\/\//.test(a.uri)) {
+            const link = document.createElement('a');
+            link.href = a.uri; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = a.name;
+            credit.appendChild(link);
+          } else credit.appendChild(document.createTextNode(a.name));
+        });
+        credit.hidden = false;
+      }
+    };
+    img.onerror = function() { img.remove(); };
+    box.insertBefore(img, box.firstChild);
+    img.src = info.src;
+  } catch (error) { /* the placeholder stays */ }
+}
+
+function initMatchExtras() {
+  initMerchantMap();
+  initGoogleMap();
+  initMerchantPhoto();
+}
+
 // Concise, non-blocking client-side trace for diagnosing Smart Match end-to-end (Sprint 1.8
 // Step 24). There is no separate popup/modal in this app - the recommendation renders into
 // the #smart-match `[data-match-region]` container on the Home page, swapped in below.
@@ -235,7 +346,7 @@ async function loadMatch(again, extra) {
     matchRegion.innerHTML = reply.text;
     const card = matchRegion.querySelector('[data-merchant-id]');
     smartMatchDebug('recommendation rendered: ' + (card ? 'yes (' + card.dataset.merchantId + ')' : 'no (empty state)'));
-    initMerchantMap();
+    initMatchExtras();
   } catch (error) {
     smartMatchDebug('load failed: ' + error.message);
     renderLoadFailure(0);
@@ -258,7 +369,7 @@ if (matchRegion) {
   });
 }
 if (document.querySelector('[data-load-match]')) loadMatch(location.search.includes('matching=again'));
-initMerchantMap();
+initMatchExtras();
 
 // ---------------------------------------------------------------------------
 // Result bottom sheets ("Edit filters" / "Not for me"). Plain <details> elements, so they open and

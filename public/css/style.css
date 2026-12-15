@@ -42,11 +42,11 @@ form { margin:0; }
 .eyebrow { color:var(--text-3); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:1.1px; margin-bottom:var(--space-2); }
 
 /* ---------- Desktop stage + device ---------- */
-.stage { min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:24px 16px;
+.stage { min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:12px 16px;
   background:radial-gradient(1200px 600px at 50% -10%,#f7f9fb 0%,transparent 60%),var(--desktop-bg); }
 .stage-caption { margin:0; font-size:11px; color:#7b8794; letter-spacing:.2px; text-align:center; }
 /* iPhone 16 Pro Max: titanium band -> black bezel -> screen. Proportions follow the reference (~77.6 x 163 mm). */
-.device { position:relative; height:clamp(660px,calc(100dvh - 72px),940px); aspect-ratio:0.476; padding:3px; border-radius:15% / 7.2%;
+.device { position:relative; height:clamp(660px,calc(100dvh - 60px),940px); aspect-ratio:0.476; padding:3px; border-radius:15% / 7.2%;
   background:linear-gradient(150deg,#56565c 0%,#2a2a2e 22%,#18181b 50%,#2e2e33 78%,#4b4b51 100%);
   box-shadow:0 40px 80px rgba(18,28,45,.28),0 12px 24px rgba(18,28,45,.18),inset 0 0 0 1px rgba(255,255,255,.14); }
 .device-bezel { height:100%; padding:clamp(9px,2.9%,13px); border-radius:14.4% / 6.9%; background:#050506; box-shadow:inset 0 0 0 1.5px #1c1c1f; }
@@ -912,3 +912,129 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .google-result-link { font-weight:600; font-size:.9rem; color:#0b3a8f; text-decoration:underline; }
 .google-attribution { font:400 12px/16px Roboto, Arial, sans-serif; color:#5e5e5e; white-space:nowrap; margin-top:2px; }
 .check-field { display:flex; align-items:center; gap:8px; font-size:.9rem; }
+
+/* Google map for a real merchant (Maps JavaScript API). About 200 px tall, never taller than the viewport allows. */
+.google-map-wrap { margin:2px 0 0; }
+.google-map { height:clamp(150px, 26vh, 200px); min-height:150px; border-radius:var(--r-md, 12px); overflow:hidden; background:#e8eef2; }
+.google-map[hidden] { display:none; }
+.google-map-fallback[hidden], .result-photo-credit[hidden] { display:none; }
+.google-result { gap:8px; padding:10px 12px; }
+.google-result .google-result-link { align-self:flex-start; }
+.fallback-reason { display:block; margin-top:2px; font-size:11px; color:var(--text-3); }
+
+/* ==========================================================================
+   Compact recommendation screen (Task 3C). Declared last so it supersedes the earlier one-screen rules:
+   nothing here clips or hides content (no overflow:hidden on the card, no fixed card height), spacing and
+   hierarchy do the fitting, and a small screen, long text or enlarged text simply scrolls the screen.
+   ========================================================================== */
+.match-card { overflow:visible; }
+.screen:has(.match-card) { padding:10px 16px 0; }
+.screen:has(.match-card) #smart-match { flex:0 0 auto; margin-bottom:20px; }
+.screen:has(.match-card) [data-match-region] { flex:0 0 auto; }
+.screen:has(.match-card) .match-card { flex:0 0 auto; }
+.screen:has(.match-card) .match-card .match-copy { flex:1 1 auto; min-width:0; padding:12px 14px 14px; }
+.screen:has(.match-card) .result-flex-gap { display:none; }
+.screen:has(.match-card) .greeting { margin:0 0 8px; }
+.screen:has(.match-card) .greeting p { margin:0 0 2px; font-size:15px; }
+.screen:has(.match-card) .greeting h1 { font-size:26px; line-height:1.15; letter-spacing:-.6px; }
+@media (max-width:560px) {
+  .app-header { padding:calc(6px + env(safe-area-inset-top)) 16px 6px; }
+  .page-home .brand-logo { height:28px; }
+  .page-home .avatar { width:32px; height:32px; flex-basis:32px; }
+}
+
+/* Merchant row: a 52 px photo or initial, name, category and one approximate distance. */
+.screen:has(.match-card) .result-head { align-items:center; gap:10px; margin-bottom:6px; }
+.screen:has(.match-card) .result-photo { flex:0 0 52px; width:52px; align-self:center; border-radius:12px; }
+.screen:has(.match-card) .result-photo-fallback { font-size:22px; }
+.screen:has(.match-card) .result-info { min-height:0; justify-content:center; gap:2px; }
+.screen:has(.match-card) .result-info h2 { font-size:16px; line-height:1.2; }
+.screen:has(.match-card) .result-meta { font-size:12.5px; }
+.result-chip { display:inline-block; padding:2px 8px; border-radius:var(--r-pill); background:var(--surface-2); color:var(--text-2); font-size:11px; font-weight:650; white-space:normal; }
+
+/* One short address line with Directions beside it. */
+.result-where { display:flex; align-items:center; gap:8px; margin:0 0 6px; }
+.result-address { flex:1 1 auto; min-width:0; margin:0; font-size:13px; line-height:1.35; color:var(--text-2); overflow-wrap:anywhere; }
+.result-directions { flex:0 0 auto; display:inline-flex; align-items:center; gap:3px; min-height:44px; min-width:44px; padding:0 4px 0 10px; font-size:13px; font-weight:650; color:var(--nets-navy); text-decoration:none; }
+.result-directions:hover { text-decoration:underline; }
+.result-directions:focus-visible, .result-details summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; border-radius:8px; }
+
+/* Maps: 160-180 px. Google keeps its own logo, attribution and controls inside the map. */
+.screen:has(.match-card) .google-map-wrap, .screen:has(.match-card) .match-map-wrap { flex:none; min-height:0; max-height:none; margin:0 0 6px; }
+.google-map { height:clamp(160px, 22vh, 180px); min-height:160px; border-radius:12px; }
+.screen:has(.match-card) .match-map-wrap .match-map { height:clamp(160px, 22vh, 180px); border-radius:12px; }
+.google-map-wrap .google-map-fallback { margin:0; padding:10px 12px; border-radius:12px; background:var(--surface-2); }
+
+/* Details disclosure: everything that is accurate but secondary. */
+.result-details { margin:0 0 6px; }
+.result-details summary { list-style:none; display:flex; align-items:center; gap:6px; min-height:44px; cursor:pointer; font-size:13px; font-weight:650; color:var(--text-2); }
+.result-details summary::-webkit-details-marker { display:none; }
+.result-details summary::after { content:'▾'; font-size:11px; transition:transform .15s; }
+.result-details[open] summary::after { transform:rotate(180deg); }
+.result-details-body { padding:2px 0 6px; font-size:12px; line-height:1.45; color:var(--text-2); }
+.result-details-body p { margin:0 0 5px; overflow-wrap:anywhere; }
+.result-details-body strong { color:var(--text); font-weight:650; }
+
+.result-why { margin:0 0 6px; }
+.screen:has(.match-card) .result-why-text { display:block; -webkit-line-clamp:none; overflow:visible; font-size:12.5px; line-height:1.4; }
+
+/* Offer panel: the credit, a visible "Simulated offer" label, and the terms in small type. */
+.screen:has(.match-card) .match-card .reward { display:block; flex:none; max-height:none; padding:8px 12px; margin:0 0 8px; font-size:14px; overflow-wrap:anywhere; }
+.match-card .reward small { display:block; }
+.reward-main { font-weight:700; }
+.offer-tag { display:inline-block; margin-left:8px; padding:1px 7px; border-radius:var(--r-pill); background:#fff; color:var(--nets-red); font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; vertical-align:1px; }
+.demo-merchant-label { margin:0 0 6px; font-size:12px; }
+
+/* Actions: Choose this, then Not for me and Edit filters side by side. 44 px minimum targets. */
+.match-card .button { min-height:48px; padding:12px 18px; }
+.screen:has(.match-card) .result-secondary { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+.screen:has(.match-card) .result-secondary .sheet-host { min-width:0; }
+.screen:has(.match-card) .result-secondary .sheet-trigger { min-height:44px; }
+
+/* Desktop iPhone frame: the status bar and Dynamic Island leave less screen than a real phone, so the collapsed
+   result tightens spacing and the map (never the 44 px targets or Google's own attribution) to keep Choose this,
+   Not for me and Edit filters above the navigation. Real phones (<= 560 px) keep the roomier layout above. */
+@media (min-width:561px) {
+  .screen:has(.match-card) { padding-top:6px; }
+  .screen:has(.match-card) #smart-match { margin-bottom:10px; }
+  .screen:has(.match-card) .greeting { margin-bottom:6px; }
+  .screen:has(.match-card) .match-card .match-copy { padding:10px 12px 12px; }
+  .screen:has(.match-card) .result-head { margin-bottom:2px; }
+  .screen:has(.match-card) .result-where { margin-bottom:2px; }
+  .google-map, .screen:has(.match-card) .match-map-wrap .match-map { height:170px; min-height:170px; }
+  .screen:has(.match-card) .google-map-wrap, .screen:has(.match-card) .match-map-wrap { margin-bottom:2px; }
+  .result-details { margin-bottom:2px; }
+  .screen:has(.match-card) .match-card .reward { margin-bottom:6px; padding:6px 12px; }
+  .screen:has(.match-card) .result-secondary { margin-top:6px; }
+}
+
+/* Map-first live card: the address and Directions sit ON the map's top edge (the bottom edge, where Google
+   draws its logo and terms, is never covered). If the map fails they drop back into normal flow. */
+.google-map-wrap { position:relative; }
+.google-map-wrap .map-address { position:absolute; z-index:2; top:8px; left:8px; max-width:calc(100% - 128px); margin:0; padding:6px 10px; border-radius:10px; background:rgba(255,255,255,.95); box-shadow:var(--shadow-sm); font-size:12px; line-height:1.3; font-weight:550; color:var(--text); overflow-wrap:anywhere; }
+.google-map-wrap .map-directions { position:absolute; z-index:2; top:8px; right:8px; padding:0 12px; border-radius:var(--r-pill); background:rgba(255,255,255,.95); box-shadow:var(--shadow-sm); }
+.google-map-wrap.map-failed .map-address, .google-map-wrap.map-failed .map-directions { position:static; max-width:none; box-shadow:none; background:none; }
+.google-map-wrap.map-failed { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+.google-map-wrap.map-failed .google-map-fallback { flex:1 1 100%; }
+.screen:has(.match-card) .result-photo { flex-basis:56px; width:56px; }
+.screen:has(.match-card) .result-info h2 { font-size:17px; }
+.result-why-head { display:block; }
+.result-why { margin:2px 0 4px; }
+.result-why-label { display:block; margin-bottom:1px; }
+
+/* Result screen: the card sits down near the nav and the map takes the spare height */
+.screen:has(.match-card) .match-card { flex:1 1 auto; margin-top:auto; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { flex:1 1 170px; display:flex; flex-direction:column; min-height:170px; max-height:360px; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) .google-map { flex:1 1 auto; height:auto; min-height:170px; }
+.screen:has(.match-card) #smart-match { justify-content:flex-end; }
+.screen:has(.match-card) [data-match-region] { justify-content:flex-end; }
+@media (min-width:561px) {
+  .screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:200px; }
+  .google-map { height:auto; }
+}
+.screen:has(.match-card) #smart-match { flex:1 1 auto; min-height:0; }
+.screen:has(.match-card) [data-match-region] { flex:1 1 auto; min-height:0; }
+.screen:has(.match-card) .match-card { display:flex; flex-direction:column; justify-content:flex-end; }
+.screen:has(.match-card) .match-card .match-copy { flex:1 1 auto; display:flex; flex-direction:column; }
+.screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:none; }
+@media (min-width:561px) { .screen:has(.match-card) .google-map-wrap:not(.map-failed) { max-height:220px; } }

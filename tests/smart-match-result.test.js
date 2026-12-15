@@ -11,7 +11,7 @@ const result = require('../smart-match-result');
 // a stable demo Vouch count, and the tappable location map. Display only - never ranking.
 const originalFetch = global.fetch;
 const trackedKeys = ['GOOGLE_PLACES_API_KEY', 'FOURSQUARE_API_KEY', 'PLACES_PROVIDER',
-  'OPENAI_API_KEY', 'TAVILY_API_KEY', 'GROQ_API_KEY'];
+  'OPENAI_API_KEY', 'TAVILY_API_KEY', 'GROQ_API_KEY', 'GOOGLE_PLACE_PHOTOS_ENABLED', 'GOOGLE_MAPS_BROWSER_KEY'];
 const originalEnv = {};
 trackedKeys.forEach(function(key) { originalEnv[key] = process.env[key]; });
 let server;
@@ -76,8 +76,14 @@ function mockGoogle(options) {
     }
     if (target.indexOf('/media?') !== -1) {
       calls.media.push({ url: target, headers: init.headers });
+      if (options.mediaHost) return { ok: true, json: async function() { return { photoUri: options.mediaHost }; } };
+      return { ok: true, json: async function() { return { name: 'x', photoUri: 'https://lh3.googleusercontent.com/photo-bytes' }; } };
+    }
+    if (target.indexOf('https://lh3.googleusercontent.com/') === 0) {
+      calls.images = (calls.images || []).concat([{ url: target, headers: init && init.headers }]);
       return { ok: true, headers: new Map([['content-type', 'image/png']]), arrayBuffer: async function() { return PNG; } };
     }
+    if (target.indexOf('evil.example') !== -1) { calls.evil = true; return { ok: true, headers: new Map([['content-type', 'image/png']]), arrayBuffer: async function() { return PNG; } }; }
     return { ok: false, status: 404 };
   };
   return calls;
@@ -94,7 +100,7 @@ function rawVisitor() {
     const header = response.headers.get('set-cookie');
     if (header) cookie = header.split(';')[0];
     const type = response.headers.get('content-type') || '';
-    return { status: response.status, type: type,
+    return { status: response.status, type: type, cache: response.headers.get('cache-control'),
       html: /^image\//.test(type) ? '' : await response.text() };
   } };
 }
@@ -111,58 +117,123 @@ async function matched(location) {
   return { v: v, html: page.html };
 }
 
-// --- Merchant photo ---------------------------------------------------------------------------
+// --- Merchant photo (OFF by default; GOOGLE_PLACE_PHOTOS_ENABLED=true) -----------------------------------
 
-test('PHOTO A/B: a Google merchant with photo metadata gets ITS photo, served by the server proxy', async function() {
+function infoUrl() { return '/smart-match/photo-info/google-' + PLACE_A; }
+
+test('PHOTO 0: by default there are zero photo-related provider calls and the placeholder stays', async function() {
   const calls = mockGoogle({ photos: [photo(PLACE_A, 'p1', 1200, 900)] });
   const { v, html } = await matched();
-  assert.equal(calls.details.length, 1, 'one Place Details lookup for the selected merchant only');
-  assert.match(calls.details[0].url, new RegExp('/v1/places/' + PLACE_A + '$'));
-  assert.equal(calls.details[0].headers['X-Goog-FieldMask'], 'photos', 'minimal field mask');
-  assert.match(html, new RegExp('<img src="/smart-match/photo/google-' + PLACE_A + '"'));
-  const image = await v.request('/smart-match/photo/google-' + PLACE_A);
-  assert.equal(image.status, 200);
-  assert.equal(image.type, 'image/png');
-  assert.match(calls.media[0].url, new RegExp('/v1/places/' + PLACE_A + '/photos/p1/media\\?maxWidthPx=480&maxHeightPx=480'));
+  assert.ok(!/data-photo-lazy/.test(html), 'the card does not even ask for a photo');
+  assert.match(html, /class="result-photo is-empty"/);
+  assert.equal((await v.request(infoUrl())).status, 204);
+  assert.equal((await v.request('/smart-match/photo/google-' + PLACE_A + '?n=' + encodeURIComponent('places/' + PLACE_A + '/photos/p1'))).status, 204);
+  assert.equal(calls.details.length + calls.media.length, 0, 'no Place Details and no media request');
+  assert.equal(await result.lookupMerchantPhoto(googleMerchant(PLACE_A), 'k'), null);
+  assert.equal(await result.fetchMerchantPhotoBytes(googleMerchant(PLACE_A), 'places/' + PLACE_A + '/photos/p1', 'k'), null);
 });
 
-test('PHOTO C: another merchant\'s photo can never be selected or served', async function() {
+test('PHOTO A/B: enabled - the card renders without waiting, then the exact merchant photo is fetched on demand', async function() {
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
+  const calls = mockGoogle({ photos: [photo(PLACE_A, 'p1', 1200, 900)] });
+  const { v, html } = await matched();
+  assert.match(html, new RegExp('data-photo-lazy="/smart-match/photo-info/google-' + PLACE_A + '"'));
+  assert.equal(calls.details.length + calls.media.length, 0, 'rendering the recommendation makes no photo call');
+  const info = await v.request(infoUrl());
+  assert.equal(info.status, 200);
+  const data = JSON.parse(info.html);
+  assert.equal(calls.details.length, 1);
+  assert.match(calls.details[0].url, new RegExp('/v1/places/' + PLACE_A + '$'));
+  assert.equal(calls.details[0].headers['X-Goog-FieldMask'], 'photos', 'minimal field mask');
+  assert.match(data.src, new RegExp('^/smart-match/photo/google-' + PLACE_A + '\\?n=places%2F' + PLACE_A + '%2Fphotos%2Fp1$'));
+  const image = await v.request(data.src);
+  assert.equal(image.status, 200);
+  assert.equal(image.type, 'image/png');
+  assert.match(calls.media[0].url, new RegExp('/v1/places/' + PLACE_A + '/photos/p1/media\\?skipHttpRedirect=true&maxWidthPx=480&maxHeightPx=480'));
+  assert.equal(calls.media[0].headers['X-Goog-Api-Key'], 'places-server-secret-9f2c');
+  assert.ok(!(calls.images[0].headers && calls.images[0].headers['X-Goog-Api-Key']), 'the key is never sent to the image host');
+});
+
+test('PHOTO C: another merchant\'s photo, a foreign host or an unselected merchant can never be served', async function() {
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
   const place = googleMerchant(PLACE_A);
   global.fetch = async function() {
     return { ok: true, json: async function() { return { photos: [photo(PLACE_B, 'foreign', 1000, 1000)] }; } };
   };
-  assert.equal(await result.ensureMerchantPhoto(place, 'k'), null, 'a photo resource of a different place is rejected');
+  assert.equal(await result.lookupMerchantPhoto(place, 'k'), null, 'a photo resource of a different place is rejected');
   const calls = mockGoogle({ photos: [photo(PLACE_A, 'p1', 800, 800)] });
   const { v } = await matched();
-  assert.equal((await v.request('/smart-match/photo/google-' + PLACE_B)).status, 404, 'only the currently selected merchant');
+  assert.equal((await v.request('/smart-match/photo-info/google-' + PLACE_B)).status, 404, 'only the currently selected merchant');
   assert.equal((await v.request('/smart-match/photo/felicia-chicken-rice')).status, 404);
+  const foreign = '/smart-match/photo/google-' + PLACE_A + '?n=' + encodeURIComponent('places/' + PLACE_B + '/photos/p1');
+  assert.equal((await v.request(foreign)).status, 404, 'a photo name of another place is refused');
+  assert.equal((await v.request('/smart-match/photo/google-' + PLACE_A + '?n=' + encodeURIComponent('https://evil.example/x'))).status, 404);
   assert.equal(calls.media.length, 0);
+  // The media endpoint may only point at a googleusercontent.com https host.
+  const bad = mockGoogle({ photos: [photo(PLACE_A, 'p1', 800, 800)], mediaHost: 'https://evil.example/img.png' });
+  const again = await matched();
+  const info = JSON.parse((await again.v.request(infoUrl())).html);
+  assert.equal((await again.v.request(info.src)).status, 404);
+  assert.ok(!bad.evil, 'no request is made to an arbitrary host');
 });
 
-test('PHOTO selection: first square-friendly photo in Google order; extreme panoramas skipped', async function() {
-  global.fetch = async function() {
-    return { ok: true, json: async function() { return { photos: [
-      photo(PLACE_A, 'panorama', 4000, 800), photo(PLACE_A, 'tiny', 120, 120), photo(PLACE_A, 'good', 1600, 1200), photo(PLACE_A, 'later', 900, 900)
-    ] }; } };
-  };
-  const chosen = await result.ensureMerchantPhoto(googleMerchant(PLACE_A), 'k');
-  assert.equal(chosen.name, 'places/' + PLACE_A + '/photos/good');
+test('PHOTO selection: any photo of the exact Place ID; first square-friendly one, extreme panoramas skipped', function() {
+  const photos = [photo(PLACE_A, 'panorama', 4000, 800), photo(PLACE_A, 'tiny', 120, 120), photo(PLACE_A, 'good', 1600, 1200),
+    photo(PLACE_B, 'other-place', 900, 900), photo(PLACE_A, 'later', 900, 900)];
+  assert.equal(result.selectPhoto(photos, PLACE_A).name, 'places/' + PLACE_A + '/photos/good');
+  assert.equal(result.selectPhoto([photo(PLACE_B, 'x', 900, 900)], PLACE_A), null);
 });
 
-test('PHOTO D/H: no photo or a failed lookup -> clean placeholder, Smart Match still renders', async function() {
+test('PHOTO customer: a customer-contributed photo of the exact listing is accepted, with its author credited', async function() {
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
+  mockGoogle({ photos: [photo(PLACE_A, 'customer', 1200, 1200, 'Chew Jian Qiang')] });
+  const { v } = await matched();
+  const info = JSON.parse((await v.request(infoUrl())).html);
+  assert.deepEqual(info.attributions, [{ name: 'Chew Jian Qiang', uri: 'https://maps.google.com/maps/contrib/123' }]);
+});
+
+test('PHOTO D/H: no photo or a failed lookup -> 204, the placeholder and a working card', async function() {
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
   mockGoogle({ photos: [] });
   let page = await matched();
-  assert.ok(!/<img src="\/smart-match\/photo/.test(page.html));
+  assert.equal((await page.v.request(infoUrl())).status, 204);
   assert.match(page.html, /class="result-photo is-empty"/);
   assert.match(page.html, /Choose this/);
-  result.clearMerchantPhotoCache();
-  clearDiscoveryCache();
   mockGoogle({ details: 'fail' });
   page = await matched();
-  assert.match(page.html, /class="result-photo is-empty"/);
+  assert.equal((await page.v.request(infoUrl())).status, 204);
   assert.match(page.html, /Choose this/);
-  // Non-Google merchants never trigger a photo lookup.
-  assert.equal(await result.ensureMerchantPhoto(googleMerchant(PLACE_A, { source: 'FOURSQUARE' }), 'k'), null);
+  assert.equal(await result.lookupMerchantPhoto(googleMerchant(PLACE_A, { source: 'FOURSQUARE' }), 'k'), null, 'non-Google merchants never look up a photo');
+});
+
+test('PHOTO nostore: photo-info and image responses (and refusals) are Cache-Control: no-store', async function() {
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
+  mockGoogle({ photos: [photo(PLACE_A, 'p1', 1000, 1000)] });
+  const { v } = await matched();
+  const headersOf = async function(requestPath) { const r = await v.request(requestPath); return { status: r.status, cache: r.cache, body: r.html }; };
+  const info = await headersOf(infoUrl());
+  assert.equal(info.status, 200);
+  assert.equal(info.cache, 'no-store');
+  const data = JSON.parse(info.body);
+  const image = await headersOf(data.src);
+  assert.equal(image.status, 200);
+  assert.equal(image.cache, 'no-store');
+  assert.ok(!/max-age|public|private/.test(image.cache));
+  assert.equal((await headersOf('/smart-match/photo-info/google-' + PLACE_B)).cache, 'no-store', 'refusals too');
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'false';
+  assert.equal((await headersOf(infoUrl())).cache, 'no-store', 'the disabled 204 too');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'script.js'), 'utf8');
+  assert.match(js, /box\.dataset\.photoLazy, \{ credentials: 'same-origin', cache: 'no-store' \}/);
+  assert.ok(!/localStorage|sessionStorage|caches\./.test(js.slice(js.indexOf('async function initMerchantPhoto'), js.indexOf('function initMatchExtras'))), 'no client-side photo cache');
+});
+
+test('PHOTO nocache: photo names are never cached - every lookup asks Google again', async function() {
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
+  const calls = mockGoogle({ photos: [photo(PLACE_A, 'p1', 1000, 1000)] });
+  const { v } = await matched();
+  await v.request(infoUrl());
+  await v.request(infoUrl());
+  assert.equal(calls.details.length, 2);
 });
 
 test('PHOTO E: the thumbnail is a square that crops with object-fit:cover (never stretched)', function() {
@@ -171,36 +242,10 @@ test('PHOTO E: the thumbnail is a square that crops with object-fit:cover (never
   assert.match(css, /\.result-photo img \{[^}]*width:100%; height:100%; object-fit:cover; object-position:center;/);
 });
 
-test('PHOTO F: Google author attribution is rendered with the photo', async function() {
-  mockGoogle({ photos: [photo(PLACE_A, 'p1', 1000, 1000)] });
-  const { html } = await matched();
-  assert.match(html, /class="result-photo-credit">Photo: <a href="https:\/\/maps\.google\.com\/maps\/contrib\/123"[^>]*>Neutral Noodle Stall<\/a>/);
-});
-
-test('PHOTO owner-only: customer photos are never shown; the business\'s own photo is preferred', async function() {
-  const merchant = googleMerchant(PLACE_A);
-  global.fetch = async function() {
-    return { ok: true, json: async function() { return { photos: [
-      photo(PLACE_A, 'customer1', 1200, 1200, 'Chew Jian Qiang'), photo(PLACE_A, 'customer2', 1000, 1000, 'A Local Guide'),
-      photo(PLACE_A, 'owner', 1000, 1000, 'Neutral Noodle Stall')
-    ] }; } };
-  };
-  assert.equal((await result.ensureMerchantPhoto(merchant, 'k')).name, 'places/' + PLACE_A + '/photos/owner');
-  result.clearMerchantPhotoCache();
-  global.fetch = async function() {
-    return { ok: true, json: async function() { return { photos: [photo(PLACE_A, 'customer', 1200, 1200, 'Chew Jian Qiang')] }; } };
-  };
-  assert.equal(await result.ensureMerchantPhoto(merchant, 'k'), null, 'only customer photos -> no photo');
-  result.clearMerchantPhotoCache();
-  clearDiscoveryCache();
-  mockGoogle({ photos: [photo(PLACE_A, 'customer', 1200, 1200, 'Chew Jian Qiang')] });
-  const { html } = await matched();
-  assert.match(html, /class="result-photo is-empty"/, 'the neutral placeholder is shown instead');
-  assert.ok(!/Chew Jian Qiang/.test(html));
-});
-
 test('PHOTO G: the server Places key never appears in HTML or client JS', async function() {
   process.env.GROQ_API_KEY = 'groq-secret-77ab';
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
+  process.env.GOOGLE_MAPS_BROWSER_KEY = 'browser-visible-key-123';
   mockGoogle({ photos: [photo(PLACE_A, 'p1', 1000, 1000)] });
   const { v, html } = await matched();
   const pages = [html];
@@ -231,7 +276,7 @@ test('VOUCH K: a live Google card shows NO simulated Vouch count; a curated demo
   mockGoogle({ photos: [] });
   const { v, html } = await matched();
   assert.ok(!/Vouches<\/span>/.test(html), 'no simulated count on a real place');
-  assert.match(html, /Simulated prototype offer\. Merchant participation has not been verified\./);
+  assert.ok(!/Simulated offer|Simulated prototype offer/.test(html), 'no simulated-offer label on a live card');
   assert.ok(!/★|rating|Top rated|Most popular/i.test(html.split('data-merchant-id')[1]));
   const demo = (await v.request('/smart-match/result', { demoMerchants: true, fresh: true })).html;
   const id = demo.match(/data-merchant-id="([^"]+)"/)[1];
@@ -275,13 +320,13 @@ test('MAP S: a live Google result is attributed text with a Place ID link and no
   // displaying Places content on a non-Google map could not be verified, so the result is textual.
   assert.ok(!/class="match-map"/.test(html), 'no third-party map beside live Google content');
   assert.match(html, /<span class="google-attribution" translate="no">Google Maps<\/span>/);
-  const link = html.match(/<a class="google-result-link" href="([^"]+)"/);
+  const link = html.match(/<a class="result-directions" href="([^"]+)"/);
   assert.ok(link, 'a link to the place on Google Maps');
   const href = link[1].replace(/&amp;/g, '&');
   assert.equal(params(href).get('query_place_id'), PLACE_A);
   assert.equal(params(href).get('origin'), null, 'no visitor coordinates in the link');
   assert.ok(!/<iframe/.test(html), 'no embedded Google map or browser key needed');
-  assert.match(html, /Hours not checked/);
+  assert.ok(!/Hours not checked|result-details/.test(html), 'no Details disclosure on the card');
 });
 
 test('MAP T/U: missing or malformed coordinates fail gracefully; no user location still opens Maps', function() {
@@ -317,8 +362,8 @@ test('HEADER: no "Your match"/"AI Matched" line; name, details and tags sit besi
   const { html } = await matched();
   assert.ok(!/Your match|AI Matched/.test(html));
   assert.match(html, /<div class="result-head">\s*<div class="result-photo is-empty">[\s\S]*<div class="result-info">\s*<h2 title="Neutral Noodle Stall">Neutral Noodle Stall<\/h2>/);
-  assert.match(html, /<p class="result-meta"><span class="result-lead">Noodle Shop<\/span><span class="result-distance">\d+ m straight-line<\/span><\/p>/);
-  assert.match(html, /<p class="result-tags"><\/p>/, "a live Google card carries no simulated Vouch count");
+  assert.match(html, /<p class="result-meta"><span class="result-lead">Noodle Shop<\/span><span class="result-distance">≈\d+ m away<\/span><\/p>/);
+  assert.ok(!/result-tags/.test(html), "a live Google card carries no simulated Vouch count and no empty tag row");
   const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
   // The thumbnail is a square sized from one token (so it can scale with the screen) rather than a
   // hardcoded pixel value; the text column matches its height.
@@ -378,4 +423,53 @@ test('PLACE ID: no arbitrary length floor or character whitelist - only type, no
     assert.equal(link(merchant(id)), null, String(id).slice(0, 20));
   }
   assert.equal(link({ source: 'LOCAL', providerPlaceId: 'ChIJrTLr-GyuEmsRBfy61i59si0' }), null, 'only Google merchants');
+});
+
+// --- Google map (Maps JavaScript API; GOOGLE_MAPS_BROWSER_KEY) --------------------------------------------
+
+test('MAP 1: without a browser key there is no Google map and the textual location and link remain', async function() {
+  mockGoogle({ photos: [] });
+  const { html } = await matched();
+  assert.ok(!/google-map|data-map-key/.test(html));
+  assert.match(html, /class="result-address">1 Example Road</);
+  assert.ok(!/result-details/.test(html), 'no Details disclosure');
+  assert.match(html, /href="https:\/\/www\.google\.com\/maps\/search\/\?api=1&amp;query=Neutral\+Noodle\+Stall&amp;query_place_id=ChIJA+"/);
+  assert.match(html, /Google Maps<\/span>/, 'attribution text stays visible');
+});
+
+test('MAP 2: with a browser key the map carries the destination only - never the visitor\'s origin', async function() {
+  process.env.GOOGLE_MAPS_BROWSER_KEY = 'demo-browser-key_123';
+  mockGoogle({ photos: [] });
+  const { html } = await matched();
+  const tag = html.match(/<div class="google-map"[^>]*>/)[0];
+  assert.match(tag, /data-lat="1\.4473"/);
+  assert.match(tag, /data-lng="103\.7856"/);
+  assert.match(tag, /data-map-key="demo-browser-key_123"/);
+  assert.ok(!/1\.4428|103\.7854/.test(tag), 'the origin is not in the map markup');
+  assert.match(html, /query_place_id=ChIJA/, 'the external Place ID link is preserved');
+  assert.match(html, /data-map-fallback hidden/, 'a hidden textual fallback is ready');
+});
+
+test('MAP 3: a malformed key is ignored, and fictional merchants keep the clearly separate OpenStreetMap demo map', async function() {
+  process.env.GOOGLE_MAPS_BROWSER_KEY = 'bad key"><script>';
+  mockGoogle({ photos: [] });
+  assert.ok(!/google-map/.test((await matched()).html));
+  process.env.GOOGLE_MAPS_BROWSER_KEY = 'demo-browser-key_123';
+  const v = visitor();
+  await v.request('/home');
+  const demo = await v.request('/smart-match/result', { demo: true, demoMerchants: true, fresh: true });
+  assert.match(demo.html, /class="match-map"/);
+  assert.ok(!/class="google-map"/.test(demo.html), 'a fictional merchant never gets a Google map');
+});
+
+test('MAP 4: the page script loads the SDK once, uses an advanced marker with a map ID, and handles auth failure', function() {
+  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'script.js'), 'utf8');
+  assert.equal((js.match(/maps\.googleapis\.com\/maps\/api\/js/g) || []).length, 1, 'one SDK URL');
+  assert.match(js, /if \(googleMapsSdk\) return googleMapsSdk;/, 'loaded once, shared by every card');
+  assert.match(js, /mapId: GOOGLE_MAP_ID/);
+  assert.match(js, /DEMO_MAP_ID/);
+  assert.match(js, /AdvancedMarkerElement/);
+  assert.match(js, /window\.gm_authFailure = failAllGoogleMaps/);
+  assert.match(js, /initMatchExtras\(\);\s*\n/, 'maps and photos are initialised after a card is swapped in');
+  assert.ok(!/latitude|browserOrigin/.test(js.slice(js.indexOf('function loadGoogleMapsSdk'), js.indexOf('async function initGoogleMap'))), 'the SDK URL never includes the origin');
 });

@@ -547,7 +547,7 @@ test('TEST R/S: a successful recommendation renders into the existing Smart Matc
   const match = await v.request('/smart-match/result');
   assert.match(match.html, /data-merchant-id="google-flying-wok"/);
   assert.match(match.html, /Flying Wok/);
-  assert.match(match.html, /410 m straight-line/);
+  assert.match(match.html, /≈410 m away/);
 });
 
 test('TEST U: Choose this continues into Scan when you arrive', async function() {

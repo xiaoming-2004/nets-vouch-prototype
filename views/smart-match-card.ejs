@@ -1,59 +1,51 @@
 <% var display = locals.resultDisplay || {}; %>
 <%
-// "Why this match" is assembled server-side by buildMatchExplanation from the validated ranking
-// reason and this recommendation's own facts - no extra AI or provider call. CSS clamps the visible
-// line (two lines, three where there is height); the full text stays in the title attribute.
-var whyText = locals.matchExplanation || '';
+// The explanation line is shown only when it says something specific (a declared diet, Google's own type, a
+// mood match). The generic "a X nearby" fallback is dropped; the search method is shown in the Why line.
+var whyText = locals.matchExplanationGeneric ? '' : (locals.matchExplanation || '');
+// A generic explanation is replaced (for a live result) by the honest search statement.
+if (!whyText && locals.searchLabel) whyText = searchLabel.closest + ' for your ' + searchLabel.foundFor + ' search. Menu availability unconfirmed.';
 %>
 <article class="match-card reveal" data-merchant-id="<%= recommendation.id %>">
 <div class="match-copy">
 <div class="result-head">
-<div class="result-photo<%= display.photo ? '' : ' is-empty' %>">
-<% if (display.photo) { %><img src="<%= display.photo.src %>" alt="<%= recommendation.merchantName %> (photo posted by the business)" width="72" height="72" decoding="async" onerror="this.parentNode.classList.add('is-empty');this.remove();"><% } %>
+<div class="result-photo is-empty"<% if (display.photoLazy) { %> data-photo-lazy="/smart-match/photo-info/<%= encodeURIComponent(recommendation.id) %>" data-photo-alt="<%= recommendation.merchantName %> (photo from Google Maps)"<% } %>>
 <span class="result-photo-fallback" aria-hidden="true"><%= recommendation.merchantName.charAt(0) %></span>
 </div>
 <div class="result-info">
 <h2 title="<%= recommendation.merchantName %>"><%= recommendationAccepted ? 'Heading to ' + recommendation.merchantName + '?' : recommendation.merchantName %></h2>
-<%
-// The dish now has its own compact facts row, so the metadata row can always carry the provider's
-// category (or the parent venue) next to the distance. Nothing is invented when neither is known.
-var metaLead = recommendation.parentVenueName || recommendation.categoryLabel || '';
-%><p class="result-meta"><% if (metaLead) { %><span class="result-lead"><%= metaLead %></span><% } %><span class="result-distance"><%= recommendation.distanceLabel || recommendation.distanceMinutes + ' min away' %></span></p>
-<p class="result-tags"><% if (display.demoVouches) { %><span class="result-vouches" data-demo-sample="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.3 3 3 6-6.3"/></svg><%= display.demoVouches %> Vouches</span><% } %><% if (display.dietary) { %><span class="diet-tag diet-tag--<%= display.dietary.tone %>"><%= display.dietary.label %></span><% } %><% if (dietaryTagLabel && dietaryTagLabel !== 'Halal') { %><span class="match-diet"><%= dietaryTagLabel %></span><% } %></p>
+<% var metaLead = recommendation.parentVenueName || recommendation.categoryLabel || ''; %>
+<p class="result-meta"><% if (metaLead) { %><span class="result-lead"><%= metaLead %></span><% } %><span class="result-distance"><%= display.distanceText %></span></p>
+<% var hasTags = display.demoVouches || display.dietary || (dietaryTagLabel && dietaryTagLabel !== 'Halal') || display.priceNote || locationNotice; %>
+<% if (hasTags) { %><p class="result-tags"><% if (display.demoVouches) { %><span class="result-vouches" data-demo-sample="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.3 3 3 6-6.3"/></svg><%= display.demoVouches %> Vouches</span><% } %><% if (display.dietary) { %><span class="diet-tag diet-tag--<%= display.dietary.tone %>"><%= display.dietary.label %></span><% } %><% if (dietaryTagLabel && dietaryTagLabel !== 'Halal') { %><span class="match-diet"><%= dietaryTagLabel %></span><% } %><% if (display.priceNote) { %><span class="result-chip"><%= display.priceNote %></span><% } %><% if (locationNotice) { %><span class="result-chip">Using demo location</span><% } %></p><% } %>
 </div>
 </div>
-<%
-// The demo-location notice sits on the "Why this match" label line, which has free space to its
-// right: it costs no extra height, never squeezes the dish line, and never overlaps a map control.
-// Without that line it falls back to the facts row.
-var noteInRow = locationNotice && !whyText;
-%>
-<% if (recommendation.itemName || noteInRow) { %>
-<p class="result-facts"><% if (recommendation.itemName) { %><span class="result-dish"><span class="result-dish-name">Try: <%= recommendation.itemName %></span><% if (recommendation.price !== null) { %><span class="result-dish-price">$<%= recommendation.price.toFixed(2) %></span><% } %></span><% } %><% if (noteInRow) { %><span class="result-note">Using demo location</span><% } %></p>
+<% if (display.photoLazy) { %><p class="result-photo-credit" data-photo-credit hidden></p><% } %>
+<% if (recommendation.itemName) { %>
+<p class="result-facts"><span class="result-dish"><span class="result-dish-name">Try: <%= recommendation.itemName %></span><% if (recommendation.price !== null) { %><span class="result-dish-price">$<%= recommendation.price.toFixed(2) %></span><% } %></span></p>
 <% } %>
 <% if (display.liveGoogle) { %>
-<div class="google-result">
-<p class="google-result-address"><%= recommendation.address %></p>
-<% if (display.hoursNote) { %><p class="google-result-note"><%= display.hoursNote %></p><% } %>
-<% if (display.priceNote) { %><p class="google-result-note"><%= display.priceNote %></p><% } %>
-<% if (locals.accuracyNote) { %><p class="google-result-note"><%= accuracyNote %></p><% } %>
-<% if (display.walking) { %><a class="google-result-link" href="<%= display.walking.mapsUrl %>" target="_blank" rel="noopener noreferrer">View on Google Maps<span class="visually-hidden"> - <%= recommendation.merchantName %></span></a><% } %>
-<span class="google-attribution" translate="no">Google Maps</span>
+<% if (display.googleMap) { %><div class="google-map-wrap">
+<div class="google-map" role="img" aria-label="Map showing <%= recommendation.merchantName %>" data-map-key="<%= display.googleMap.key %>" data-lat="<%= display.googleMap.lat %>" data-lng="<%= display.googleMap.lng %>" data-name="<%= recommendation.merchantName %>"></div>
+<p class="result-address map-address"><%= display.shortAddress %></p>
+<% if (display.walking) { %><a class="result-directions map-directions" href="<%= display.walking.mapsUrl %>" target="_blank" rel="noopener noreferrer" aria-label="Directions to <%= recommendation.merchantName %> on Google Maps (opens in a new tab)">Directions <span aria-hidden="true">↗</span></a><% } %>
+<p class="google-result-note google-map-fallback" data-map-fallback hidden>Map unavailable right now. The address and Directions link still work.</p>
+</div><% } else { %><div class="result-where">
+<p class="result-address"><%= display.shortAddress %></p>
+<% if (display.walking) { %><a class="result-directions" href="<%= display.walking.mapsUrl %>" target="_blank" rel="noopener noreferrer" aria-label="Directions to <%= recommendation.merchantName %> on Google Maps (opens in a new tab)">Directions <span aria-hidden="true">↗</span></a><% } %>
 </div>
+<span class="google-attribution" translate="no">Google Maps</span><% } %>
 <% } else if (recommendation.coordinates) { %>
 <div class="match-map-wrap">
 <div class="match-map" data-lat="<%= recommendation.coordinates.latitude %>" data-lng="<%= recommendation.coordinates.longitude %>" data-name="<%= recommendation.merchantName %>" data-address="<%= recommendation.address || '' %>"></div>
 <% if (display.walking) { %><a class="match-map-open" href="<%= display.walking.mapsUrl %>" target="_blank" rel="noopener noreferrer"><span class="match-map-hint">Open in Google Maps<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></span><span class="visually-hidden"> - walking directions to <%= recommendation.merchantName %></span></a><% } %>
 </div>
 <% } %>
-<% if (whyText) { %><p class="result-why"><span class="result-why-head"><span class="result-why-label">Why this match</span><% if (locationNotice) { %><span class="result-note">Using demo location</span><% } %></span><span class="result-why-text" title="<%= whyText %>"><%= whyText %></span></p><% } %>
 <% if (locals.autoFallback) { %><p class="demo-merchant-label"><strong>Demo merchant — live nearby results are unavailable</strong> · fictional, not a real place.<% if (locals.autoFallbackReason) { %> <span class="fallback-reason"><%= autoFallbackReason %></span><% } %> <button class="text-button" type="button" data-use-live-merchants>Retry live search</button><% if (locals.canBroaden) { %><button class="text-button" type="button" data-broaden-search>Search broader</button><% } %></p>
 <% } else if (locals.demoMerchants) { %><p class="demo-merchant-label"><strong>Demo merchant (fictional)</strong> · not a real place near you. <button class="text-button" type="button" data-use-live-merchants>Back to live search</button></p><% } %>
-<% if (locals.searchLabel) { %><p class="field-hint search-label"><strong><%= searchLabel.closest %></strong> · Found for your <%= searchLabel.foundFor %> search · menu availability unconfirmed</p><% } %>
+<% if (whyText) { %><p class="result-why"><span class="result-why-head"><span class="result-why-label">Why this match</span></span><span class="result-why-text" title="<%= whyText %>"><%= whyText %></span></p><% } %>
 <% if (display.dietary) { %><p class="result-diet-note"><%= display.dietary.note %></p><% } %>
-<span class="result-flex-gap" aria-hidden="true"></span>
-<% if (campaign && dailyRewardEarned) { %><p class="reward earned">Today's <%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> earned ✓<small>You can still use your available <%= recommendation.merchantName %> Vouch Credit.</small></p><% } else if (campaign) { %><p class="reward"><%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> <small>Once daily · Spend $<%= campaign.minimumEligibleSpend.toFixed(2) %>+ · Pay with NETS · Credit usable only at <%= recommendation.merchantName %>.</small></p><% } else { %><p class="reward reward--ended" role="status">This offer has ended. Choose another spot.</p><% } %>
-<% if (campaign && display.liveGoogle) { %><p class="field-hint simulated-offer">Simulated prototype offer. Merchant participation has not been verified.</p><% } %>
+<% if (campaign && dailyRewardEarned) { %><p class="reward earned">Today's <%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> earned ✓<small>You can still use your available <%= recommendation.merchantName %> Vouch Credit.</small></p><% } else if (campaign) { %><p class="reward"><span class="reward-main"><%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %></span> <small>Once daily · Spend $<%= campaign.minimumEligibleSpend.toFixed(2) %>+ · Pay with NETS · Credit usable only at <%= recommendation.merchantName %>.</small></p><% } else { %><p class="reward reward--ended" role="status">This offer has ended. Choose another spot.</p><% } %>
 <% if (campaign && !recommendationAccepted) { %><form method="POST" action="/recommendation/accept" data-single-submit><input type="hidden" name="merchantId" value="<%= recommendation.id %>"><button class="button" type="submit">Choose this</button></form><% } %>
 <% if (campaign && recommendationAccepted) { %><a class="button" href="/scan">Scan when you arrive</a><% } %>
 <div class="result-secondary">
@@ -92,5 +84,4 @@ var noteInRow = locationNotice && !whyText;
 </details>
 <% } %>
 </div>
-<% if (display.photo && display.photo.attributions && display.photo.attributions.length) { %><p class="result-photo-credit">Photo: <% display.photo.attributions.forEach(function(a, i) { %><%= i ? ', ' : '' %><% if (a.uri) { %><a href="<%= a.uri %>" target="_blank" rel="noopener noreferrer"><%= a.name %></a><% } else { %><%= a.name %><% } %><% }); %></p><% } %>
 </div></article>

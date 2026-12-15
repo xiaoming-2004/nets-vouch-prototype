@@ -2661,7 +2661,7 @@ function buildMatchExplanation(profile, merchant, campaign, aiReason, aiRelevanc
     // Conservative: only what Google's own data shows. A generic type never confirms a dish.
     if (merchant.relevanceEvidence === 'type') parts.push('listed by Google as ' + String(merchant.categoryLabel || 'a restaurant').toLowerCase());
     else if (merchant.relevanceEvidence === 'name') parts.push('its name matches your search');
-    else parts.push('returned by Google for your search (the dish is not confirmed)');
+    // Otherwise nothing is added: the card's own "Found for your search" line already says it.
   } else if (isSpecificCraving(profile.craving)) {
     if (aiRelevance === 'high' || merchantMentionsCraving(merchant, profile.craving)) {
       parts.push('matches your ' + normaliseCravingQuery(profile.craving) + ' craving');
@@ -2677,14 +2677,16 @@ function buildMatchExplanation(profile, merchant, campaign, aiReason, aiRelevanc
   if (parts.length === 0 && categoryName) parts.push('a ' + categoryName.toLowerCase() + (isLiveMerchant(merchant) ? ' nearby' : ''));
   // A measured distance may be quoted; a demo minute estimate may not, so that case states the
   // walking-range rule that actually applied instead.
-  if (parts.length < 3) {
+  // Live cards already show the distance beside the name, so it is not repeated here.
+  if (parts.length < 3 && !isLiveMerchant(merchant)) {
     parts.push(Number.isFinite(merchant.distanceMetres) && merchant.distanceLabel
       ? merchant.distanceLabel : 'within your walking range');
   }
   if (parts.length < 3 && merchant.price !== null && merchant.price <= profile.budget) {
     parts.push('fits your $' + profile.budget + ' budget');
   }
-  if (parts.length < 3 && campaign) parts.push(isLiveMerchant(merchant) ? 'has a simulated Vouch Credit offer' : 'has a Vouch Credit today');
+  // A live card's simulated-offer panel already states the offer, so only curated cards mention it here.
+  if (parts.length < 3 && campaign && !isLiveMerchant(merchant)) parts.push('has a Vouch Credit today');
   if (!parts.length) parts.push('the closest option that fits your filters');
   return joinClauses(parts);
 }
@@ -3033,6 +3035,8 @@ function matchView(demo, recommendation, extras) {
     vouchCount: recommendation ? countVouches(demo, recommendation.id) : 0,
     dietaryTagLabel: recommendation ? getResearchDietaryTagLabel(recommendation, demo.profile) : null,
     aiReason: demo.selectedMerchantReason || null,
+    matchExplanationGeneric: recommendation ? isGenericExplanation(buildMatchExplanation(demo.profile, recommendation,
+      findCampaignForMerchant(recommendation, demo), demo.selectedMerchantReason, demo.selectedMerchantRelevance)) : false,
     matchExplanation: recommendation ? buildMatchExplanation(demo.profile, recommendation,
       findCampaignForMerchant(recommendation, demo), demo.selectedMerchantReason,
       demo.selectedMerchantRelevance) : null,
@@ -3051,8 +3055,29 @@ function matchView(demo, recommendation, extras) {
 // Display-only extras for the Smart Match result card; computed after the merchant is chosen and
 // never fed back into matching. demoVouches is SIMULATED sample social proof (stable per merchant)
 // plus the real Payment-Verified Vouches made in this demo.
+// One distance label for the card header. A live distance is straight-line and approximate, so it is shown
+// with "≈"; a curated demo merchant keeps its own walking-minute label.
+function approximateDistanceText(merchant) {
+  if (!isLiveMerchant(merchant)) return merchant.distanceLabel || merchant.distanceMinutes + ' min away';
+  const metres = Number.isFinite(merchant.distanceExact) ? merchant.distanceExact : merchant.distanceMetres;
+  if (!Number.isFinite(metres)) return merchant.distanceLabel || '';
+  return metres >= 1000 ? '≈' + (Math.round(metres / 100) / 10) + ' km away' : '≈' + Math.round(metres) + ' m away';
+}
+
+// The card's single address line: the same address without the country/postcode tail. The full address is
+// kept under Details.
+function shortAddressText(address) {
+  const text = String(address || '').trim();
+  return text.replace(/,?\s*Singapore(?:\s+\d{6})?\s*$/i, '').trim() || text;
+}
+
+// The fallback explanations ("a X nearby", "the closest option that fits your filters") say nothing the card
+// does not already show, so the card omits them.
+function isGenericExplanation(text) {
+  return !text || /^an? .+ nearby\.$/i.test(text) || /^the closest option that fits your filters\.$/i.test(text);
+}
+
 function smartMatchResultDisplay(demo, recommendation) {
-  const photo = smartMatchResult.getCachedMerchantPhoto(recommendation);
   return {
     // What the registered merchant itself listed for the customer's active restriction, plus every
     // option it listed. Display only - the dietary gate already ran before ranking, and no lookup
@@ -3061,10 +3086,15 @@ function smartMatchResultDisplay(demo, recommendation) {
     dietaryBadges: merchantDietaryBadges(recommendation),
     // A simulated sample count is shown only on curated demo merchants, never on a real Google place.
     demoVouches: isLiveMerchant(recommendation) ? 0 : smartMatchResult.demoVouchCount(recommendation.id) + countVouches(demo, recommendation.id),
-    photo: photo ? { src: '/smart-match/photo/' + encodeURIComponent(recommendation.id), attributions: photo.attributions } : null,
+    // Photos load lazily in the browser (never block the card) and only when the feature flag is on.
+    photoLazy: isLiveMerchant(recommendation) && smartMatchResult.photosEnabled() && Boolean(smartMatchResult.googlePlaceIdOf(recommendation)),
+    // Browser-side Google map: destination only, only with GOOGLE_MAPS_BROWSER_KEY configured.
+    googleMap: isLiveMerchant(recommendation) ? smartMatchResult.buildMapData(recommendation) : null,
     // Live Google results are shown as attributed text with a Place ID link (no map from another
     // provider next to Google content, and no origin in the URL). Curated demo merchants keep the map.
     liveGoogle: isLiveMerchant(recommendation),
+    distanceText: approximateDistanceText(recommendation),
+    shortAddress: shortAddressText(recommendation.address),
     walking: isLiveMerchant(recommendation) ? smartMatchResult.buildPlaceLink(recommendation)
       : smartMatchResult.buildWalkingDirections(null, recommendation),
     hoursNote: isLiveMerchant(recommendation) ? 'Hours not checked' : null,
@@ -3416,8 +3446,6 @@ app.post('/smart-match/result', async function(req, res) {
         return renderMatchEmpty(demo, res, Object.assign({ locationNotice: matchView(demo, null, extras).locationNotice, offerDemo: !demoMerchants && !emptyState.fallbackTried,
           accuracyNote: matchView(demo, null, extras).accuracyNote }, emptyState));
       }
-      // Display extras (photo) within the remaining budget.
-      await settleResultExtras(recommendation);
       logMatchDiagnostics(budget, 'selected (' + (isLiveMerchant(recommendation) ? 'live' : 'demo') + ')', diagLine);
       res.render('smart-match-card', matchView(demo, recommendation, extras));
     });
@@ -3459,30 +3487,39 @@ function resultDietaryTag(merchant, dietaryPreference) {
   return { tone: key, label: DIETARY_BADGES[key], note: DIETARY_SOURCE_NOTE };
 }
 
-// Result-card extras (display only). The optional photo lookup may use at most RESULT_EXTRAS_WAIT_MS
-// and never more than the request's remaining time; it runs inside the request (awaited or abandoned
-// via its own timeout), never as work after the response. Dietary badges need no lookup at all -
-// they come straight from the merchant's own settings.
-const RESULT_EXTRAS_WAIT_MS = 500;
-async function settleResultExtras(merchant) {
-  const waitMs = Math.max(0, requestBudget.callTimeout(RESULT_EXTRAS_WAIT_MS));
-  if (waitMs <= 0) return;
-  const extras = Promise.resolve(smartMatchResult.ensureMerchantPhoto(merchant, process.env.GOOGLE_PLACES_API_KEY, waitMs))
-    .catch(function() { /* display-only extras never break the result */ });
-  let timer;
-  await Promise.race([extras, new Promise(function(resolve) { timer = setTimeout(resolve, waitMs); })]);
-  clearTimeout(timer);
+// Optional merchant photo (GOOGLE_PLACE_PHOTOS_ENABLED=true only; otherwise 204 with no provider call).
+// Both routes serve the visitor's CURRENTLY selected live merchant only. The photo name is never stored: the
+// info route looks it up, the browser passes it straight to the image route, which re-checks that it
+// belongs to the selected merchant's own Place ID.
+// Google's caching rules for photo content are unverified, so neither photo route is ever cached.
+app.use(['/smart-match/photo-info', '/smart-match/photo'], function(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+function selectedPhotoMerchant(req) {
+  const merchant = findMerchantForDemo(req.session.demo, req.session.demo.selectedMerchantId);
+  return merchant && merchant.id === req.params.merchantId && isLiveMerchant(merchant) ? merchant : null;
 }
 
-// Serves the chosen photo of the visitor's CURRENTLY selected merchant only, fetched server-side
-// so GOOGLE_PLACES_API_KEY never reaches the browser. Any other merchant ID -> 404.
+app.get('/smart-match/photo-info/:merchantId', async function(req, res) {
+  const merchant = selectedPhotoMerchant(req);
+  if (!merchant) return res.sendStatus(404);
+  if (!smartMatchResult.photosEnabled()) return res.sendStatus(204);
+  const photo = await smartMatchResult.lookupMerchantPhoto(merchant, process.env.GOOGLE_PLACES_API_KEY);
+  if (!photo) return res.sendStatus(204);
+  res.json({ src: '/smart-match/photo/' + encodeURIComponent(merchant.id) + '?n=' + encodeURIComponent(photo.name),
+    attributions: photo.attributions });
+});
+
 app.get('/smart-match/photo/:merchantId', async function(req, res) {
-  const demo = req.session.demo;
-  const merchant = findMerchantForDemo(demo, demo.selectedMerchantId);
-  if (!merchant || merchant.id !== req.params.merchantId) return res.sendStatus(404);
-  const image = await smartMatchResult.fetchMerchantPhotoBytes(merchant, process.env.GOOGLE_PLACES_API_KEY);
+  const merchant = selectedPhotoMerchant(req);
+  if (!merchant) return res.sendStatus(404);
+  if (!smartMatchResult.photosEnabled()) return res.sendStatus(204);
+  const name = typeof req.query.n === 'string' ? req.query.n : '';
+  const image = await smartMatchResult.fetchMerchantPhotoBytes(merchant, name, process.env.GOOGLE_PLACES_API_KEY);
   if (!image) return res.sendStatus(404);
-  res.set({ 'Content-Type': image.type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+  res.set({ 'Content-Type': image.type, 'X-Content-Type-Options': 'nosniff' });
   res.send(image.body);
 });
 

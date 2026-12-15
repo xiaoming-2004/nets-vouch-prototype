@@ -14,7 +14,7 @@ const { app, demoStore, createInitialDemo, buildMatchExplanation, getMerchantCam
 // result screen only.
 const originalFetch = global.fetch;
 const trackedKeys = ['GOOGLE_PLACES_API_KEY', 'FOURSQUARE_API_KEY', 'PLACES_PROVIDER',
-  'OPENAI_API_KEY', 'TAVILY_API_KEY', 'GROQ_API_KEY'];
+  'OPENAI_API_KEY', 'TAVILY_API_KEY', 'GROQ_API_KEY', 'GOOGLE_PLACE_PHOTOS_ENABLED', 'GOOGLE_MAPS_BROWSER_KEY'];
 const originalEnv = {};
 trackedKeys.forEach(function(key) { originalEnv[key] = process.env[key]; });
 let server;
@@ -159,7 +159,8 @@ test('WHY 2: without an AI reason it composes up to three facts the data support
   const campaign = { rewardAmount: 0.8, rewardLabel: 'Vouch Credit' };
   assert.equal(
     buildMatchExplanation(profileFor({ moodCuisine: 'noodles' }), placesMerchant(), campaign, null, null),
-    'Matches your noodles mood, 179 m away and has a simulated Vouch Credit offer.');
+    'Matches your noodles mood.');
+  // A live card shows its distance beside the name and its offer in the simulated-offer panel: neither is repeated.
   assert.equal(
     buildMatchExplanation(profileFor({ moodCuisine: 'noodles' }), placesMerchant({ id: 'felicia-chicken-rice', source: 'local-fallback', merchantName: 'Felicia' }), campaign, null, null)
       .endsWith('and has a Vouch Credit today.'), true, 'a curated demo merchant keeps the original wording');
@@ -179,7 +180,7 @@ test('WHY 3: it never states anything the recommendation data does not support',
   assert.ok(!/budget/i.test(buildMatchExplanation(profileFor(), placesMerchant({ price: null }), null, null, null)));
   assert.match(buildMatchExplanation(profileFor({ budget: 10 }), placesMerchant({ price: 6.8 }), null, null, null),
     /fits your \$10 budget/);
-  const demoMerchant = placesMerchant({ distanceMetres: undefined, distanceLabel: null, distanceMinutes: 4 });
+  const demoMerchant = placesMerchant({ id: 'felicia-chicken-rice', source: 'local-fallback', distanceMetres: undefined, distanceLabel: null, distanceMinutes: 4 });
   const demoText = buildMatchExplanation(profileFor(), demoMerchant, campaign, null, null);
   assert.match(demoText, /within your walking range/);
   assert.ok(!/\bmin\b|minute/.test(demoText), demoText);
@@ -379,6 +380,7 @@ function mockRealProvider(name) {
 // are what it pins.
 async function providerCard(v, name) {
   process.env.GOOGLE_PLACES_API_KEY = 'test-google';
+  process.env.GOOGLE_PLACE_PHOTOS_ENABLED = 'true';
   mockRealProvider(name);
   await v.request('/home');
   await v.request('/profile', { dietaryPreference: 'none', budget: '', craving: '', moodCuisine: 'any' });
@@ -394,10 +396,11 @@ test('LAYOUT 3d: a real provider result keeps every part inside the card', async
   // Everything the provider supplies is present and whole.
   assert.ok(html.includes('>' + PROVIDER_NAME + '</h2>'));
   assert.ok(!/diet-tag/.test(html), 'no dietary badge without an active preference');
-  assert.match(html, /class="result-photo-credit">Photo: <a/, 'owner attribution is rendered');
-  assert.match(html, /<img src="\/smart-match\/photo\//, 'the provider photo is rendered');
-  assert.ok(html.includes('<p class="google-result-address">' + PROVIDER_ADDRESS + '</p>'), 'the full address is shown with the Google attribution');
-  assert.match(html, /class="result-why-text" title="[^"]+"/, 'the composed explanation is rendered');
+  assert.match(html, /data-photo-lazy="\/smart-match\/photo-info\//, 'the photo is requested lazily, never blocking the card');
+  assert.match(html, /class="result-photo-credit" data-photo-credit hidden/, 'the attribution slot is ready for the photo credit');
+  assert.ok(!/<img src="\/smart-match\/photo/.test(html), 'no image until the browser has fetched one');
+  assert.ok(html.includes('<p class="result-address">1 Woodlands Square, #B1-K12 Causeway Point Food Junction</p>'), 'one short address line');
+  assert.ok(!/result-details|<summary>Details/.test(html), 'no Details disclosure on the card');
   assert.match(html, /Pay with NETS · Credit usable only at /);
   assert.match(html, /Choose this/);
   assert.match(html, /Not for me/);
