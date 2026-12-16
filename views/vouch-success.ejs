@@ -1,17 +1,33 @@
 <%- include('partials/start', { title: 'Vouch created' }) %>
-<section class="vx vx--sender" aria-labelledby="vx-title">
-<div class="vx-card">
-<h1 id="vx-title" class="vx-status"><span class="vx-tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><polyline points="5 12.5 10 17.5 19 7.5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Vouch created</h1>
-<%- include('partials/vouch-merchant', { name: transaction.merchantName, area: area, tag: vouch.tag, tagLabel: vouch.tagLabel }) %>
-<%- include('partials/vouch-sender-summary', { running: running, amount: rewardAmount, senderReward: senderReward, name: transaction.merchantName, minimumSpend: minimumSpend }) %>
+<% var vsEmoji = { 'worth-it': '💰', 'tasty': '😋', 'hidden-gem': '💎', 'would-return': '🔁' }; %>
+<section class="vx vx--sender vs" aria-labelledby="vx-title">
+<h1 id="vx-title" class="vs-title"><span class="vs-tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="5 12.5 10 17.5 19 7.5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Vouch created</h1>
+<div class="vs-card">
+<div class="vs-merchant">
+<span class="scan-merchant-mono vs-mono" aria-hidden="true"><%= Array.from(transaction.merchantName)[0] || '' %></span>
+<div class="vx-merchant-text"><strong class="vx-name"><%= transaction.merchantName %></strong><% if (area) { %><small class="vx-address"><%= area %></small><% } %><% if (vouch.tag && vouch.tagLabel !== 'Payment-Verified') { %><span class="vs-tag"><% if (vsEmoji[vouch.tag]) { %><span aria-hidden="true"><%= vsEmoji[vouch.tag] %></span> <% } %><%= vouch.tagLabel %></span><% } %></div>
+</div>
+<% if (running) { %>
+<div class="vs-rewards">
+<p class="vs-reward"><span>Your friend can earn</span> <strong>$<%= rewardAmount.toFixed(2) %></strong> <small>Vouch Credit</small></p>
+<% if (senderReward > 0) { %><p class="vs-reward"><span>You can earn</span> <strong>$<%= senderReward.toFixed(2) %></strong> <small>Vouch Credit</small></p><% } %>
+</div>
+<ul class="vs-section vs-rule">
+<% if (minimumSpend) { %><li>Minimum spend: $<%= Number.isInteger(minimumSpend) ? minimumSpend : minimumSpend.toFixed(2) %></li><% } %>
+<li>Use within 1 month of saving</li>
+</ul>
+<% } else { %>
+<div class="vs-section"><%- include('partials/vouch-sender-summary', { running: running, rewardState: rewardState, amount: rewardAmount, senderReward: senderReward, name: transaction.merchantName, minimumSpend: minimumSpend }) %></div>
+<% } %>
 </div>
 <div class="vx-actions">
 <% if (linkReady) { %>
-<%- include('partials/share-actions', { sharePath: sharePath, share: share, merchantName: transaction.merchantName }) %>
+<%- include('partials/share-actions', { sharePath: sharePath, share: share, merchantName: transaction.merchantName, privacyNote: 'Your payment amount stays private.' }) %>
 <% } else { %>
 <p class="m-banner m-banner--warn share-retry" role="alert">Your Vouch is saved, but its link isn't ready yet. <a href="/vouch/<%= transaction.id %>/success">Try again</a></p>
 <% } %>
 <form method="POST" action="/transactions/<%= transaction.id %>/done"><button class="text-button vx-done" type="submit">Done</button></form>
 </div>
+<% if (running) { %><p class="vs-note">Simulated rewards</p><% } %>
 </section>
 <%- include('partials/end', { active: transaction.journeySource === 'scan' ? 'scan' : 'home' }) %>

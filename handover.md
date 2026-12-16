@@ -550,7 +550,7 @@ Jia pays (eligible) → creates Vouch → shares /offers/<token>
 ↓
 Darren opens → POST /offers/<token>/claim  (claim alone gives NO reward; counts sharedVouchClaims)
 ↓
-Darren pays with NETS at the SAME merchant within 20 min
+Darren pays with NETS at the SAME merchant before the saved offer expires (one calendar month)
 ↓
 Darren gets the receiver reward (the campaign reward, via the same eligibility checks)
 ↓
@@ -562,7 +562,7 @@ credited to Jia's credits for that merchant on Jia's next request (applyPendingR
 |---|---|
 | Sender ≠ receiver | Checked by persona identity, not browser session |
 | Same merchant | Required |
-| Claim expiry | **20 min** (`CLAIM_EXPIRY_MS`) |
+| Saved offer expiry | **one calendar month** after saving (`oneCalendarMonthAfter`) |
 | Sender/receiver/merchant cooldown | **30 days** (`REFERRAL_COOLDOWN_MS`) |
 | Rewards per transaction | Max one customer reward, plus at most one sender bonus |
 | Budget | Both rewards count against the merchant's daily reward budget |

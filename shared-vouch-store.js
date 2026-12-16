@@ -21,7 +21,8 @@
 // (local development) the records live in this process and are lost when it restarts: a link opened
 // after a restart shows as unavailable.
 //
-// The 20-minute saved-offer window is NOT stored here: it lives on the friend's own session claim.
+// A saved offer (valid one calendar month) is NOT stored here: it lives on the friend's own session claim,
+// so it is unaffected when the share link expires.
 // Reset Demo removes only records a reset session can prove it owns (forgetOwned), never the whole
 // namespace.
 

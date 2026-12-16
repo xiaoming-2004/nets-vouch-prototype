@@ -2,17 +2,23 @@
 <% if (running) { %>
 <div class="vx-benefit">
 <p class="vx-benefit-title">Your friend can earn $<%= amount.toFixed(2) %> credit</p>
-<p>Save this offer and pay here within 20 minutes of saving.</p>
+<p class="vx-flow">Save offer → Pay before expiry → Earn credit</p>
 <% if (senderReward > 0) { %>
 <p class="vx-benefit-title">You can earn $<%= senderReward.toFixed(2) %> too</p>
 <p>When your friend makes a qualifying payment.</p>
 <% } %>
 </div>
 <%- include('vouch-how', { viewer: 'sender', name: name, minimumSpend: minimumSpend, senderReward: senderReward, senderName: '' }) %>
-<% } else { %>
+<% } else if (locals.rewardState === 'paused') { %>
 <div class="vx-benefit vx-benefit--off">
 <p class="vx-benefit-title"><%= name %> isn't offering credit right now</p>
 <p>No one can earn credit from this link until the offer resumes. Credit already earned there still works. You can still share your Vouch.</p>
+<p class="vx-note">Simulated rewards</p>
+</div>
+<% } else { %>
+<div class="vx-benefit vx-benefit--off" data-no-reward-offer>
+<p class="vx-benefit-title">No reward offer available right now</p>
+<p>Your friend can't earn credit from this link at the moment. You can still share your Vouch as a recommendation.</p>
 <p class="vx-note">Simulated rewards</p>
 </div>
 <% } %>

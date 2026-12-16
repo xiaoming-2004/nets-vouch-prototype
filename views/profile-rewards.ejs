@@ -4,16 +4,17 @@
 <p class="eyebrow">Saved offer<% if (savedOffer.senderName) { %> · from <%= savedOffer.senderName %><% } %></p>
 <h2 id="saved-offer-title"><%= savedOffer.merchantName %></h2>
 <% if (savedOffer.status === 'CLAIMED' && savedOffer.running) { %>
-<p>Pay by <%= savedOffer.deadline %> and you can earn $<%= Number(savedOffer.rewardAmount).toFixed(2) %> credit with a qualifying payment.</p>
+<p><strong>Saved · Valid until <%= savedOffer.validUntil %></strong></p>
+<p>Make a qualifying payment before then to earn $<%= Number(savedOffer.rewardAmount).toFixed(2) %> credit.</p>
 <form method="POST" action="/scan" data-single-submit><input type="hidden" name="merchantId" value="<%= savedOffer.merchantId %>"><button class="button" type="submit">Scan to pay at <%= savedOffer.merchantName %></button></form>
-<% } else if (savedOffer.status === 'CLAIMED' && savedOffer.unknown) { %>
-<p>We can't check this offer right now, so it can't earn credit yet. Try again later.</p>
-<a class="text-button" href="/offers/<%= savedOffer.token %>">View offer</a>
-<% } else if (savedOffer.status === 'CLAIMED') { %>
+<% } else if (savedOffer.status === 'CLAIMED' && savedOffer.paused) { %>
 <p><%= savedOffer.merchantName %> isn't offering credit right now, so this saved offer won't earn credit while it's paused.</p>
 <a class="text-button" href="/offers/<%= savedOffer.token %>">View offer</a>
+<% } else if (savedOffer.status === 'CLAIMED') { %>
+<p>No reward offer available right now<%= savedOffer.unknown ? ': we can\'t check this offer at the moment. Try again later.' : ', so this saved offer won\'t earn credit at the moment.' %></p>
+<a class="text-button" href="/offers/<%= savedOffer.token %>">View offer</a>
 <% } else { %>
-<p>Your 20-minute window ended at <%= savedOffer.deadline %>.</p>
+<p>Your saved offer expired on <%= savedOffer.validUntil %>.</p>
 <a class="text-button" href="/offers/<%= savedOffer.token %>">View offer</a>
 <% } %>
 </section><% } %>

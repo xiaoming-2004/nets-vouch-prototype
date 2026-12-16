@@ -1080,6 +1080,8 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .demo-qr.is-recognised { cursor:default; }
 @media (prefers-reduced-motion:reduce) { .demo-qr-beam { animation:none; top:50%; } }
 .scan-choose-title { margin:4px 0 10px; font-size:16px; font-weight:700; }
+.scan-switch { margin-top:12px; }
+.pay-hint--none { color:var(--text-2); }
 
 /* Result card: breathing room above the nav, and the map absorbs spare height (shrinks first when short) */
 .screen:has(.match-card) #smart-match { margin-bottom:18px; }
@@ -1661,6 +1663,28 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .share-fallback span { display:block; font-size:13px; color:var(--text-2); margin-bottom:4px; }
 .share-fallback input { width:100%; min-height:48px; padding:10px 12px; border:1.5px solid var(--border); border-radius:var(--r-md); font-size:15px; background:var(--surface); color:var(--text); }
 .share-retry { margin-bottom:12px; }
+p.vx-how-note { display:block; margin:0 0 8px; }
+.vx-benefit p.vx-flow { font-weight:600; }
+.vs-title { display:flex; align-items:center; gap:10px; margin:2px 4px 12px; font-size:19px; line-height:1.3; }
+.vs-tick { width:28px; height:28px; flex-shrink:0; display:grid; place-items:center; border:2px solid var(--success); border-radius:50%; color:var(--success); }
+.vs-tick svg { width:15px; height:15px; }
+.vs-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); padding:0 16px; margin-bottom:12px; }
+.vs-merchant { display:flex; flex-direction:column; align-items:center; gap:4px; padding:18px 0 14px; text-align:center; }
+.vs-mono { width:64px; height:64px; font-size:26px; margin-bottom:6px; }
+.vs-merchant .vx-merchant-text { max-width:100%; }
+.vs-merchant .vx-name { font-size:19px; }
+.vs-tag { display:block; margin-top:4px; font-size:13.5px; }
+.vs-rewards { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:10px; padding-bottom:14px; }
+.vs-reward { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; margin:0; padding:12px 8px; border-radius:var(--r-md); background:var(--success-bg); text-align:center; }
+.vs-reward span, .vs-reward small { font-size:13px; line-height:1.3; color:var(--text-2); }
+.vs-reward strong { font-size:25px; line-height:1.2; color:var(--success); overflow-wrap:anywhere; }
+.vs-section { padding:12px 0; border-top:1px solid var(--border); }
+.vs-rule { margin:0; padding-left:20px; font-size:14px; line-height:1.6; }
+.vs-rule li::marker { color:var(--text-3); }
+.vs-section .vx-benefit { margin:0; }
+.vs .vx-actions { margin-top:0; padding-top:0; }
+.vs .share-primary { box-shadow:none; }
+.vs-note { margin:4px 0 0; text-align:center; font-size:12px; color:var(--text-2); }
 
 .saved-offer { padding:16px; margin-bottom:14px; }
 .saved-offer .eyebrow { margin-bottom:4px; }
@@ -1767,3 +1791,47 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
   .navigation a { min-height:46px; }
   .result-sheet-panel { max-width:640px; margin:0 auto; border-radius:var(--r-xl) var(--r-xl) 0 0; }
 }
+
+/* Activity and payment details */
+.screen:has(> .act) { display:flex; flex-direction:column; }
+.act { flex:1 0 auto; display:flex; flex-direction:column; overflow-wrap:anywhere; }
+.act h1 { font-size:24px; line-height:1.2; margin:0 0 4px; }
+.act-sub { margin:0; font-size:14px; color:var(--text-2); }
+.act-day { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 12px; margin:18px 4px 8px; font-size:12.5px; color:var(--text-2); }
+.act-day h2 { margin:0; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.3px; color:var(--text-2); }
+.act-list { background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); overflow:hidden; }
+.act .payment-row { gap:10px; padding:12px; align-items:center; box-shadow:none; }
+.act-mono { width:40px; height:40px; flex-shrink:0; display:grid; place-items:center; border-radius:10px; background:var(--surface-2); color:var(--text); font-weight:700; font-size:16px; }
+.act .payment-row>.act-main { display:grid; gap:2px; flex:1; min-width:0; }
+.act .payment-row strong { font-size:14.5px; font-weight:700; }
+.act .payment-row small { font-size:12px; color:var(--text-2); }
+.act-status::before { content:''; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:var(--success); }
+.act .payment-row .act-credit--earned { color:var(--success); }
+.act-amount { display:grid; justify-items:end; flex-shrink:0; }
+.act-amount b { font-size:16px; }
+.act .payment-row .act-amount small { font-size:11px; }
+.act-chevron { flex-shrink:0; font-size:20px; color:var(--text-3); }
+.act-hint { margin:10px 4px 0; font-size:13px; color:var(--text-2); }
+.act-foot { margin:auto 0 0; padding-top:20px; text-align:center; font-size:12px; color:var(--text-2); }
+.act-back { align-self:flex-start; display:inline-flex; align-items:center; gap:8px; min-height:44px; margin:-8px 0 0; text-decoration:none; font-size:15px; font-weight:600; color:var(--text); }
+.act-back span { font-size:22px; line-height:1; }
+.act-merchant { display:flex; align-items:center; gap:12px; margin:12px 0; }
+.act-merchant .act-mono { width:48px; height:48px; }
+.act-merchant div { display:grid; min-width:0; }
+.act-merchant strong { font-size:17px; line-height:1.3; }
+.act-merchant small { font-size:13px; color:var(--text-2); }
+.act-total { margin:0; font-size:34px; line-height:1.15; font-weight:750; color:var(--text); }
+.act-state { margin:4px 0 14px; font-size:13.5px; color:var(--text-2); }
+.act-state strong { color:var(--success); }
+.act-ok { display:inline-grid; place-items:center; width:18px; height:18px; border-radius:50%; background:var(--success); color:#fff; font-size:11px; vertical-align:-3px; }
+.act-lines { margin:0; padding:0 14px; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); }
+.act-lines div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 12px; padding:11px 0; border-bottom:1px solid var(--border); font-size:14px; }
+.act-lines div:last-child { border-bottom:0; }
+.act-lines dt { color:var(--text); }
+.act-lines dd { margin:0; font-weight:600; text-align:right; }
+.act-earned { display:grid; gap:2px; margin-top:12px; padding:12px 14px; border-radius:var(--r-lg); background:var(--success-bg); }
+.act-earned strong { color:var(--success); font-size:14.5px; }
+.act-earned small { font-size:13px; color:var(--text-2); }
+.act > .button { margin-top:12px; }
+@media (max-height:700px) { .act-merchant { margin:8px 0; } .act-total { font-size:30px; } .act-state { margin-bottom:10px; } .act-lines div { padding:8px 0; } .act-earned { margin-top:8px; padding:8px 14px; } .act-foot { padding-top:12px; } }
+@media (max-height:700px) { .vs .vs-title { margin-bottom:8px; } .vs .vs-merchant { padding:10px 0 8px; gap:2px; } .vs .vs-mono { width:48px; height:48px; font-size:20px; margin-bottom:2px; } .vs .vs-rewards { padding-bottom:10px; } .vs .vs-reward { padding:8px; } .vs .vs-reward strong { font-size:22px; } .vs .vs-section { padding-top:8px; padding-bottom:8px; } }

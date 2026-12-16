@@ -122,10 +122,13 @@ test('one successful Direct Scan shows one owned NETS amount and no zero-credit 
   assert.equal(rowCount(activity.html), 1);
   assert.match(activity.html, /Green Bowl/);
   assert.match(activity.html, /\$3\.00/);
-  assert.match(activity.html, /NETS · Successful/);
+  assert.match(activity.html, / · Successful/);
+  assert.match(activity.html, /Paid with NETS/);
+  assert.match(activity.html, /Today · /);
+  assert.match(activity.html, />1 payment</);
   assert.ok(!activity.html.includes('+$0.00'));
   assert.ok(!activity.html.includes('−$0.00'));
-  assert.ok(!activity.html.includes('Vouch Credit used:'));
+  assert.ok(!/Used \$|Earned \$/.test(activity.html));
   assert.equal((await v.request('/transactions/' + tx.id)).status, 200);
 });
 
@@ -141,12 +144,14 @@ test('merchant credit used and earned display factual two-decimal amounts', asyn
   assert.equal(tx.merchantRewardEarned, .5);
   const activity = await v.request('/profile/activity');
   assert.match(activity.html, /\$4\.00/);
-  assert.match(activity.html, /Felicia&#39;s Chicken Rice Vouch Credit used: \$1\.00/);
-  assert.match(activity.html, /\+\$0\.50 Vouch Credit/);
+  assert.match(activity.html, /Used \$1\.00 Vouch Credit/);
+  assert.match(activity.html, /Earned \$0\.50 Vouch Credit/);
   const detail = await v.request('/transactions/' + tx.id);
   assert.match(detail.html, /Purchase total<\/dt><dd>\$5\.00/);
-  assert.match(detail.html, /Vouch Credit used<\/dt><dd class="credit-applied">−\$1\.00/);
+  assert.match(detail.html, /Vouch Credit used<\/dt><dd>−\$1\.00/);
   assert.match(detail.html, /Paid with NETS<\/dt><dd>\$4\.00/);
+  assert.equal(detail.html.match(/\$0\.50/g).length, 1, 'earned credit is shown once');
+  assert.match(detail.html, /Usable only at Felicia&#39;s Chicken Rice\./);
 });
 
 test('Activity and detail stay private across sessions', async function() {
@@ -159,7 +164,9 @@ test('Activity and detail stay private across sessions', async function() {
   assert.ok(!activity.html.includes(tx.merchantName));
   const detail = await darren.request('/transactions/' + tx.id);
   assert.equal(detail.status, 404);
-  assert.equal(detail.html, 'Payment not found');
+  assert.match(detail.html, /Payment not found/);
+  assert.ok(!detail.html.includes(tx.merchantName) && !detail.html.includes('$8.50'), 'nothing about the payment leaks');
+  assert.match(detail.html, /href="\/profile\/activity"/);
 });
 
 test('Activity sorts by completion timestamp, formats cents, and refresh creates nothing', async function() {
@@ -177,6 +184,13 @@ test('Activity sorts by completion timestamp, formats cents, and refresh creates
   assert.ok(activity.html.indexOf('/transactions/' + first.id) < activity.html.indexOf('/transactions/' + second.id));
   assert.match(activity.html, /\$8\.50/);
   assert.match(activity.html, /\$12\.00/);
+  // One group per recorded date, newest first.
+  await v.change(function(demo) {
+    demo.transactions.find(function(tx) { return tx.id === second.id; }).date = '1 Jan 2020';
+  });
+  const grouped = (await v.request('/profile/activity')).html;
+  assert.equal(grouped.match(/class="act-day"/g).length, 2);
+  assert.ok(grouped.indexOf('/transactions/' + first.id) < grouped.indexOf('1 Jan 2020'));
   await v.request('/payment-success/' + second.id);
   await v.request('/transactions/' + second.id);
   await v.request('/profile/activity');

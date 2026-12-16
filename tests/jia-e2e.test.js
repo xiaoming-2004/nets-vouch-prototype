@@ -210,7 +210,7 @@ test('Jia completes rejection → Choose this → Scan → Pay → Vouch → sha
   assert.equal(vouch.tagLabel, 'Worth it');
   const shared = await jia.request(created.location);
   assert.match(shared.html, /Vouch created/);
-  assert.match(shared.html, /After a demo payment/);
+  assert.match(shared.html, /Simulated rewards/);
   assert.match(shared.html, /data-share-platform="whatsapp"/);
   assert.match(shared.html, /data-share-platform="telegram"/);
   assert.match(shared.html, /data-share-platform="copy"/);
@@ -229,11 +229,11 @@ test('Jia completes rejection → Choose this → Scan → Pay → Vouch → sha
   assert.equal((activity.html.match(/class="payment-row"/g) || []).length, 1);
   assert.match(activity.html, new RegExp('/transactions/' + tx.id));
   assert.match(activity.html, /\$8\.50/);
-  assert.ok(!activity.html.includes('Vouch Credit used: $0.00'));
+  assert.ok(!activity.html.includes('Used $0.00'));
   const detail = await jia.request('/transactions/' + tx.id);
   assert.equal(detail.status, 200);
   assert.match(detail.html, /Paid with NETS/);
-  assert.match(detail.html, /\+\$0\.50 Vouch Credit[^<]* earned/);
+  assert.match(detail.html, /Earned \$0\.50 Vouch Credit/);
   assert.ok(!detail.html.includes(tx.id), 'detail should not surface an internal ID');
   const vouches = await jia.request('/profile/vouches');
   assert.match(vouches.html, /Payment-Verified/);
@@ -308,7 +308,7 @@ test('credit stays merchant-specific and the server leaves at least $1 payable w
   assert.equal(tx.merchantRewardEarned, 0.50);
   assert.equal(state.vouchCredits['felicia-chicken-rice'], 1.50);
   const activity = await jia.request('/profile/activity');
-  assert.match(activity.html, /Vouch Credit used: \$4\.00/);
+  assert.match(activity.html, /Used \$4\.00 Vouch Credit/);
   assert.match(activity.html, /\$1\.00/);
   assert.equal((activity.html.match(/class="payment-row"/g) || []).length, 2);
 });
@@ -366,13 +366,17 @@ test('rejecting from a loaded Google batch makes no extra provider request', asy
 
 function visitor() { return withBrowserOrigin(rawVisitor()); }
 
-test('SCAN DEMO: a selected merchant gets an inert demo QR button, no camera, no chooser; direct Scan gets the chooser', async function() {
+test('SCAN DEMO: a selected merchant gets an inert demo QR button, no camera, no chooser; direct Scan gets the sample merchant', async function() {
   const fs = require('fs');
   const v = visitor();
   const direct = (await v.request('/scan')).html;
-  assert.match(direct, /Choose a demo merchant/);
-  assert.match(direct, /action="\/scan"/);
-  assert.ok(!/data-demo-qr/.test(direct), 'no QR until a merchant is selected');
+  // Direct Scan: the one fixed, clearly labelled sample merchant and its demo QR straight away.
+  assert.match(direct, /<strong>Vouch Demo Café<\/strong><em>Demo merchant · Simulated payment<\/em>/);
+  assert.match(direct, /<input type="hidden" name="merchantId" value="vouch-demo-cafe">/);
+  assert.match(direct, /data-demo-qr/);
+  assert.ok(!/data-find-nearby|Choose a nearby merchant|samples=1|Felicia|Green Bowl/.test(direct), 'no picker, no other shops');
+  assert.ok(!/ m away|km away|min walk|Directions/.test(direct), 'no distances or directions for the sample');
+  assert.ok(!/Scan another merchant/.test(direct), 'already on the sample merchant');
   await v.change(function(demo) {
     demo.recommendationAccepted = true; demo.selectedMerchantId = 'green-bowl';
   });
@@ -401,9 +405,9 @@ test('SCAN DEMO: a selected merchant gets an inert demo QR button, no camera, no
   assert.equal((await v.request('/scan', { merchantId: 'not-a-merchant' })).location, '/scan?error=invalid');
 });
 
-test('SCAN DEMO copy: the subtitle matches the state (selected merchant vs chooser)', async function() {
+test('SCAN DEMO copy: the subtitle matches the state (selected merchant vs sample merchant)', async function() {
   const v = visitor();
-  assert.match((await v.request('/scan')).html, /Pick a merchant to continue to payment/);
+  assert.match((await v.request('/scan')).html, /Tap the demo QR to try a simulated payment/);
   await v.change(function(demo) { demo.recommendationAccepted = true; demo.selectedMerchantId = 'green-bowl'; });
   const html = (await v.request('/scan')).html;
   assert.match(html, /Scan the merchant&#39;s NETS QR code to pay/);

@@ -1,23 +1,29 @@
-<%- include('partials/start', { title: 'Transaction' }) %>
-<a class="back" href="/profile/activity">← Activity</a>
-<section class="receipt">
-<div class="status-icon status-icon--success" aria-hidden="true"><svg viewBox="0 0 52 52" fill="none"><circle cx="26" cy="26" r="25" stroke-width="2"/><polyline points="14 27 22 35 38 18" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-<p class="receipt-label">Payment successful</p>
-<h1 class="receipt-merchant"><%= transaction.merchantName %></h1>
-<% if (transaction.outlet) { %><p class="receipt-outlet"><%= transaction.outlet %></p><% } %>
-<p class="receipt-meta"><%= transaction.date %> · <%= transaction.time %></p>
-<div class="receipt-amount-hero">$<%= transaction.netsPaid.toFixed(2) %></div>
-<p class="receipt-method">Paid with NETS</p>
-<% if (transaction.merchantCreditUsed > 0) { %>
-<dl class="receipt-lines receipt-breakdown">
-<div><dt>Purchase total</dt><dd>$<%= transaction.purchaseAmount.toFixed(2) %></dd></div>
-<div><dt><%= transaction.merchantName %> Vouch Credit used</dt><dd class="credit-applied">−$<%= transaction.merchantCreditUsed.toFixed(2) %></dd></div>
-<div class="receipt-net"><dt>Paid with NETS</dt><dd>$<%= transaction.netsPaid.toFixed(2) %></dd></div>
+<%- include('partials/start', { title: 'Payment details' }) %>
+<section class="act">
+<a class="act-back" href="/profile/activity"><span aria-hidden="true">‹</span> Activity</a>
+<% if (!transaction) { %>
+<section class="card state-card"><h1>Payment not found</h1><p>It may belong to an earlier demo session, or the link is incomplete.</p><a class="button" href="/profile/activity">Back to Activity</a></section>
+<% } else { %>
+<h1>Payment details</h1>
+<div class="act-merchant">
+<span class="act-mono" aria-hidden="true"><%= Array.from(transaction.merchantName)[0] || '' %></span>
+<div><strong><%= transaction.merchantName %></strong><% if (transaction.merchantId === 'vouch-demo-cafe') { %><small>Demo merchant</small><% } else if (transaction.outlet) { %><small><%= transaction.outlet %></small><% } %></div>
+</div>
+<p class="act-total">$<%= transaction.netsPaid.toFixed(2) %></p>
+<p class="act-state"><span class="act-ok" aria-hidden="true">✓</span> <strong>Successful</strong> · Paid with NETS</p>
+<dl class="act-lines">
+<% if (transaction.date) { %><div><dt>Date</dt><dd><%= transaction.date %></dd></div><% } %>
+<% if (transaction.time) { %><div><dt>Time</dt><dd><%= transaction.time %></dd></div><% } %>
+<div><dt>Payment method</dt><dd><%= transaction.paymentMethod %></dd></div>
+<% if (Number.isFinite(transaction.purchaseAmount)) { %><div><dt>Purchase total</dt><dd>$<%= transaction.purchaseAmount.toFixed(2) %></dd></div><% } %>
+<% if (transaction.merchantCreditUsed > 0) { %><div><dt>Vouch Credit used</dt><dd>−$<%= transaction.merchantCreditUsed.toFixed(2) %></dd></div><% } %>
+<div><dt>Paid with NETS</dt><dd>$<%= transaction.netsPaid.toFixed(2) %></dd></div>
 </dl>
-<% } %>
 <% if (transaction.merchantRewardEarned > 0) { %>
-<div class="receipt-reward"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><div><strong>+$<%= transaction.merchantRewardEarned.toFixed(2) %> Vouch Credit earned</strong><small>Added to your <%= transaction.merchantName %> balance</small></div></div>
+<div class="act-earned"><strong>Earned $<%= transaction.merchantRewardEarned.toFixed(2) %> Vouch Credit</strong><small>Usable only at <%= transaction.merchantName %>.</small></div>
 <% } %>
 <% if (transaction.vouchDecision === 'pending' && transaction.journeySource === 'scan') { %><a class="button" href="/vouch/<%= transaction.id %>">Vouch this spot</a><% } %>
+<p class="act-foot">Simulated payment · No money was charged.</p>
+<% } %>
 </section>
 <%- include('partials/end', { active: 'activity' }) %>

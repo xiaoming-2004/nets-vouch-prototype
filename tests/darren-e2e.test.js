@@ -84,8 +84,8 @@ function campaign(id) {
 
 async function pay(v, merchantId, amount) {
   const scanPage = await v.request('/scan');
-  // The page offers either the selected merchant's demo QR or the chooser; a wrong-merchant payment is posted directly.
-  assert.match(scanPage.html, /data-demo-qr|name="merchantId"/);
+  // The page offers either the selected merchant's demo QR or the nearby picker; a wrong-merchant payment is posted directly.
+  assert.match(scanPage.html, /data-demo-qr/);
   assert.match((await v.request('/scan', { merchantId: merchantId })).location, /^\/scan\/payment/);
   const journey = (await v.state()).currentScanPayment;
   const posted = await v.request('/scan/payment', { journeyId: journey.id, amount: amount });
@@ -142,7 +142,7 @@ test('Jia Vouch → Darren link → claim → same-merchant scan/payment → rew
   assert.equal(c.metrics.sharedVouchClaims, 1);
   assert.equal(c.redemptionsToday, 1, 'only Jia purchase has used a reward slot');
   assert.equal(c.rewardBudgetSpentToday, 0.50);
-  assert.match((await receiver.request(offer.path)).html, /Offer saved/);
+  assert.match((await receiver.request(offer.path)).html, /Saved · Valid until \d{1,2} \w+ \d{4}/);
   await receiver.request(offer.path + '/claim', {});
   assert.equal(c.metrics.sharedVouchClaims, 1);
 

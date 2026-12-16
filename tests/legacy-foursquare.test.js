@@ -47,7 +47,7 @@ const savedMerchant = () => ({
   participationMode: 'DEMO_SIMULATED', rating: null, available: true, parentVenueName: null
 });
 
-test('LEGACY: a session saved with Foursquare discovery still lists its merchant on Scan', async () => {
+test('LEGACY: a session saved with Foursquare discovery still shows its accepted merchant on Scan', async () => {
   global.fetch = async url => { if (String(url).startsWith('http://127.0.0.1')) return realFetch(url); throw new Error('no provider call expected: ' + url); };
   const v = visitor();
   await v.request('/home');
@@ -55,6 +55,8 @@ test('LEGACY: a session saved with Foursquare discovery still lists its merchant
     demo.nearbyMerchants = [savedMerchant()];
     demo.nearbySource = 'foursquare';
     demo.discoveryLocation = { latitude: 1.3, longitude: 103.8556 };
+    demo.selectedMerchantId = 'foursquare-legacy-1';
+    demo.recommendationAccepted = true;
   });
   global.fetch = realFetch;
   const scan = await v.request('/scan');

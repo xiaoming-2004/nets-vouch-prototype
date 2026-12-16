@@ -57,7 +57,8 @@ const GOOGLE_NEARBY_FOOD_TYPES = ['restaurant', 'fast_food_restaurant', 'meal_ta
 const GOOGLE_NEARBY_EXCLUDED_PRIMARY_TYPES = ['food_court', 'shopping_mall', 'cafe',
   'dessert_shop', 'pastry_shop'];
 const WALKING_METRES_PER_MINUTE = 80;
-const CLAIM_EXPIRY_MS = 20 * 60 * 1000;
+// A session holding a saved offer is kept until the offer expires, plus this margin.
+const SAVED_OFFER_SESSION_GRACE_MS = 24 * 60 * 60 * 1000;
 const REFERRAL_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Configure Express
@@ -163,6 +164,16 @@ function validCoordinates(latitude, longitude) {
   return Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
     Number.isFinite(longitude) && longitude >= -180 && longitude <= 180;
 }
+
+// The Scan tab's fixed sample merchant. Fictional and placeless: no coordinates, so no distance or
+// directions are ever shown for it. It is shipped code, so every instance knows the same identity and
+// offer terms. It is never a Smart Match candidate.
+const DEMO_CAFE = Object.freeze({
+  id: 'vouch-demo-cafe', merchantId: 'vouch-demo-cafe',
+  merchantName: 'Vouch Demo Café', name: 'Vouch Demo Café',
+  itemName: null, category: 'cafe', address: 'Demo merchant · Simulated payment',
+  dietary: [], source: 'demo-sample', demoSample: true, available: true
+});
 
 // Local merchants keep the Open House demo working without an API key or internet.
 const fallbackMerchants = [
@@ -460,7 +471,9 @@ const MERCHANT_REWARD_CONFIGS = {
   'green-bowl':           { rewardAmount: 1.00, rewardLabel: 'Vouch Credit', minimumEligibleSpend: 9.00 },
   'woodlands-noodle-bar': { rewardAmount: 0.80, rewardLabel: 'Vouch Credit towards a soup add-on', minimumEligibleSpend: 6.00 },
   'northside-wraps':      { rewardAmount: 0.50, rewardLabel: 'Vouch Credit', minimumEligibleSpend: 8.00 },
-  'spice-lane':           { rewardAmount: 0.70, rewardLabel: 'Vouch Credit towards an upsize', minimumEligibleSpend: 7.50 }
+  'spice-lane':           { rewardAmount: 0.70, rewardLabel: 'Vouch Credit towards an upsize', minimumEligibleSpend: 7.50 },
+  // The Scan tab's sample merchant: a fixed demo offer under the same campaign rules as every other merchant.
+  'vouch-demo-cafe':      { rewardAmount: 0.80, rewardLabel: 'Vouch Credit', minimumEligibleSpend: 5.00 }
 };
 const CATEGORY_REWARD_MAPS = [
   { keywords: ['bubble tea', 'boba', 'milk tea', 'teh tarik', 'juice', 'smoothie', 'beverage', 'drinks'],
@@ -695,6 +708,7 @@ function createCampaigns() {
   fallbackMerchants.forEach(function(merchant) {
     campaigns.push(createDemoCampaign(merchant.id, 'LOCAL_DEMO'));
   });
+  campaigns.push(createDemoCampaign(DEMO_CAFE.id, 'LOCAL_DEMO'));
   return campaigns;
 }
 
@@ -838,20 +852,22 @@ function createInitialDemo(userId) {
 }
 
 function initialiseDemoSession(req) {
-  if (req.session.demoResetGeneration !== demoResetGeneration &&
-      (req.session.demoResetGeneration !== undefined || demoResetGeneration > 0)) {
+  // Only a session OLDER than this instance's last reset is reset. A higher generation comes from another
+  // instance (or one that has since restarted) and must not wipe the session, saved offers included.
+  if ((req.session.demoResetGeneration || 0) < demoResetGeneration) {
     // This session is being reset now (lazily, after a Reset Demo elsewhere on this instance), so its
     // own shared Vouch records go with it - and only those.
     forgetSessionVouchRecords(req.session);
     req.session.demo = createInitialDemo('jia');
     req.session.demoUserStates = {};
   }
-  req.session.demoResetGeneration = demoResetGeneration;
+  req.session.demoResetGeneration = Math.max(req.session.demoResetGeneration || 0, demoResetGeneration);
   if (!req.session.demo || req.session.demo.version !== 18) {
     req.session.demo = createInitialDemo('jia');
     req.session.demoUserStates = {};
   }
   if (!req.session.demoUserStates) req.session.demoUserStates = {};
+  retainSessionForSavedOffers(req);
   if (!req.session.demo.processedPaymentAttempts) req.session.demo.processedPaymentAttempts = {};
   // A mood stored by an older build (or any value no longer offered) safely becomes "Anything"
   // rather than silently matching nothing; an unrecognised dietary value becomes "none" rather
@@ -917,7 +933,7 @@ function useMerchantCredit(demo, merchantId, amount) {
 
 function getRewardCredits(demo) {
   const credits = [];
-  fallbackMerchants.forEach(function(merchant) {
+  fallbackMerchants.concat([DEMO_CAFE]).forEach(function(merchant) {
     const amount = getMerchantCredit(demo, merchant.id);
     if (amount > 0) credits.push({ merchantId: merchant.id, merchantName: merchant.merchantName, amount: amount });
   });
@@ -938,6 +954,7 @@ function findMerchantById(merchantList, merchantId) {
 function findMerchantForDemo(demo, merchantId) {
   const nearbyMerchant = findMerchantById(demo.nearbyMerchants, merchantId);
   if (nearbyMerchant) return nearbyMerchant;
+  if (merchantId === DEMO_CAFE.id) return DEMO_CAFE;
   return findMerchantById(fallbackMerchants, merchantId) || discoveredMerchants.get(merchantId) || null;
 }
 
@@ -964,6 +981,18 @@ function getActivityTransactions(demo) {
   return demo.transactions.filter(function(transaction) {
     return transaction && transaction.ownerUserId === demo.user.id && isCompletedActivityTransaction(transaction);
   }).sort(function(a, b) { return Date.parse(b.createdAt) - Date.parse(a.createdAt); });
+}
+
+// Already newest-first; one group per recorded (Singapore) payment date.
+function groupByPaymentDate(transactions) {
+  const today = getCurrentDateAndTime().date;
+  const groups = new Map();
+  transactions.forEach(function(transaction) {
+    const date = transaction.date || '';
+    if (!groups.has(date)) groups.set(date, { date: date, today: date === today, transactions: [] });
+    groups.get(date).transactions.push(transaction);
+  });
+  return Array.from(groups.values());
 }
 
 function transactionNotFound(res) {
@@ -3108,7 +3137,8 @@ function recordPayment(demo, journey, amount, useCashback, options) {
     campaignId: campaign ? campaign.id : null,
     date: date.date, time: date.time, createdAt: date.iso,
     displayAmount: '$' + breakdown.netsPaid.toFixed(2), paymentMethod: 'NETS',
-    rewardLabel: campaign ? campaign.rewardLabel : null
+    rewardLabel: campaign ? campaign.rewardLabel : null,
+    merchantSnapshot: journey.merchantSnapshot || null
   };
   demo.transactions.unshift(transaction);
   demo.processedPaymentAttempts[journey.id] = transaction.id;
@@ -3197,11 +3227,39 @@ function canVouch(transaction) {
     transaction.journeySource === 'scan';
 }
 
-// A claim older than CLAIM_EXPIRY_MS can no longer be redeemed. Checked lazily wherever
-// the claim is read, so nothing needs a background timer to expire it.
+// The same day and time one calendar month later, on the Singapore calendar (UTC+8, no daylight saving).
+// A day the next month does not have becomes that month's last day: 31 Jan -> 28 (or 29) Feb.
+function oneCalendarMonthAfter(ms) {
+  const offset = 8 * 60 * 60 * 1000;
+  const local = new Date(ms + offset);
+  const year = local.getUTCFullYear();
+  const month = local.getUTCMonth() + 1;
+  const day = Math.min(local.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+  return Date.UTC(year, month, day, local.getUTCHours(), local.getUTCMinutes(), local.getUTCSeconds(),
+    local.getUTCMilliseconds()) - offset;
+}
+
+// The session store (and its cookie) must outlive every saved offer the session holds, in any demo identity.
+function retainSessionForSavedOffers(req) {
+  let latest = 0;
+  [req.session.demo].concat(Object.values(req.session.demoUserStates || {})).forEach(function(demo) {
+    const claim = demo && getEffectiveVouchClaim(demo);
+    if (claim && claim.status === 'CLAIMED') latest = Math.max(latest, claim.expiresAt);
+  });
+  if (latest) req.session.cookie.maxAge = latest - Date.now() + SAVED_OFFER_SESSION_GRACE_MS;
+}
+
+// A saved offer can be redeemed until its stored expiry. Checked lazily wherever the claim is read,
+// so nothing needs a background timer to expire it.
 function getEffectiveVouchClaim(demo) {
   const claim = demo.activeVouchClaim;
-  if (claim && claim.status === 'CLAIMED' && Date.now() > claim.expiresAt) {
+  if (claim && claim.expiryRule !== 'calendar-month' && claim.status !== 'REDEEMED' && Date.parse(claim.claimedAt)) {
+    // Saved under the earlier short window: it now lasts a month from when it was saved.
+    claim.expiresAt = oneCalendarMonthAfter(Date.parse(claim.claimedAt));
+    claim.expiryRule = 'calendar-month';
+    claim.status = 'CLAIMED';
+  }
+  if (claim && claim.status === 'CLAIMED' && Date.now() >= claim.expiresAt) {
     claim.status = 'EXPIRED';
   }
   return claim;
@@ -3267,6 +3325,8 @@ function matchView(demo, recommendation, extras) {
     lookingFor: recommendation ? lookingForLine(demo) : null,
     accuracyNote: accuracy !== null && accuracy > 100 ? 'Location accuracy about ' + Math.round(accuracy) + ' m, so distances are approximate.' : null,
     campaign: recommendation ? findCampaignForMerchant(recommendation, demo) : null,
+    // This server has no (or only fail-closed recovered) offer data for the merchant: not an ended offer.
+    offerMissing: recommendation ? campaignDataMissing(findCampaign(demo, recommendation.id)) : false,
     matchReasons: recommendation ? getMatchReasons(demo.profile, recommendation, demo.recommendationFeedback,
       demo.selectedMerchantRelevance) : [],
     // 'too-far' and 'too-expensive' stay valid server-side (saved sessions, stale tabs) but are no longer offered.
@@ -3459,9 +3519,12 @@ function collectSenderRewardsForRequest(req, done) {
 
 // --- Shared Vouch links --------------------------------------------------------------------------
 
-// "3:42 pm" in Singapore time, for the saved-offer deadline.
+// "3:42 pm" and "16 Jan 2027" in Singapore time, for a saved offer's expiry.
 function singaporeClock(ms) {
   return new Date(ms).toLocaleTimeString('en-SG', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Singapore' });
+}
+function singaporeDate(ms) {
+  return new Date(ms).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Singapore' });
 }
 
 // Directions to the merchant only: the destination, never an origin, so opening a link asks for no location.
@@ -3477,14 +3540,17 @@ function destinationDirections(merchant, name, address) {
 }
 
 function buildSharedLink(demo, transaction, vouch, token) {
-  const merchant = findMerchantForDemo(demo, transaction.merchantId);
+  const journey = demo.currentScanPayment && demo.currentScanPayment.transactionId === transaction.id ? demo.currentScanPayment : null;
+  const merchant = findMerchantForDemo(demo, transaction.merchantId) || transaction.merchantSnapshot ||
+    (journey && journey.merchantSnapshot) || null;
   const address = (merchant && merchant.address) || transaction.outlet || null;
   return {
     token: token, vouchId: vouch.id, senderKey: demo.vouchSenderKey,
     senderUserId: demo.user.id, senderName: demo.user.name,
     merchantId: transaction.merchantId, merchantName: transaction.merchantName,
     address: address, area: address ? shortAddressText(address) : null,
-    directionsUrl: destinationDirections(merchant, transaction.merchantName, address),
+    // The fictional sample merchant has no place, so it gets no directions.
+    directionsUrl: merchant && merchant.demoSample ? null : destinationDirections(merchant, transaction.merchantName, address),
     // A discovered (Google) merchant may be unknown on another instance; this lets it be recognised.
     merchant: merchant && isLiveMerchant(merchant) ? stripOriginFields(merchant) : null,
     tag: vouch.tag, tagLabel: vouch.tagLabel, rewardAmount: vouch.rewardAmount,
@@ -3512,6 +3578,20 @@ async function loadSharedLink(token) {
   }
 }
 
+// What a Shared Vouch can promise right now. recordedAmount is the friend's reward fixed on the Vouch when
+// it was created (0 when the merchant had no valid offer then) - never a default, never anyone's balance.
+// 'open': that amount, subject to the usual eligibility at payment time. 'paused': the merchant itself
+// paused its offer. 'none': no reward offer - including when this server is missing the campaign or only
+// has it recovered fail-closed, which is never presented as a pause or an ended offer.
+function vouchRewardState(campaign, recordedAmount) {
+  if (!(Number(recordedAmount) > 0) || !campaign) return 'none';
+  if (getCampaignAvailability(campaign, false).available) return 'open';
+  return campaign.status !== 'ACTIVE' && !campaign.recoveredAfterRestart ? 'paused' : 'none';
+}
+function campaignDataMissing(campaign) {
+  return !campaign || Boolean(campaign.recoveredAfterRestart && !getCampaignAvailability(campaign, false).available);
+}
+
 // The same words and URL for every share method.
 function shareContent(merchantName, rewardAmount) {
   return {
@@ -3519,7 +3599,7 @@ function shareContent(merchantName, rewardAmount) {
     // Never the payment amount. "Can earn": the credit depends on a qualifying payment.
     text: rewardAmount > 0
       ? 'I Vouched for ' + merchantName + ' on Vouch. Save the offer and you can earn $' +
-        rewardAmount.toFixed(2) + ' credit there with a qualifying NETS payment within 20 minutes of saving.'
+        rewardAmount.toFixed(2) + ' credit there with a qualifying NETS payment. A saved offer is valid for one month.'
       : 'I Vouched for ' + merchantName + ' on Vouch.'
   };
 }
@@ -3537,25 +3617,26 @@ async function sharedOfferView(demo, offer) {
   // server when the Vouch was created) is what identifies it; its campaign is recovered fail-closed.
   const campaign = findCampaign(demo, offer.merchantId) ||
     recoverCampaignFailClosed(demo, offer.merchantId, offer.merchant || null);
-  const running = Boolean(campaign && getCampaignAvailability(campaign, false).available);
-  // Missing state is not a pause: no campaign at all, or one recovered fail-closed because this
-  // server lost (or never had) the merchant's offer state.
-  const unknown = !campaign || Boolean(campaign.recoveredAfterRestart && !running);
+  const rewardState = vouchRewardState(campaign, offer.rewardAmount);
+  const running = rewardState === 'open';
   let state;
   if (offer.senderUserId === demo.user.id) state = 'own';
   else if (mine && mine.status === 'REDEEMED') state = 'earned';
   else if (await referralCooldownSafe(offer.senderUserId, demo.user.id, offer.merchantId)) state = 'rewarded';
-  else if (unknown) state = 'unavailable';
-  else if (!running) state = 'paused';
+  // Missing state is not a pause: no campaign at all, or one recovered fail-closed because this
+  // server lost (or never had) the merchant's offer state. A Vouch made without an offer is 'no-offer'.
+  else if (rewardState === 'none') state = Number(offer.rewardAmount) > 0 && campaignDataMissing(campaign) ? 'unavailable' : 'no-offer';
+  else if (rewardState === 'paused') state = 'paused';
   else if (mine && mine.status === 'CLAIMED') state = 'saved';
   else if (mine && mine.status === 'EXPIRED') state = 'ended';
   else state = 'available';
   const other = claim && claim.status === 'CLAIMED' && claim.token !== offer.token ? claim : null;
   return {
-    state: state, campaign: campaign, running: running,
+    state: state, campaign: campaign, running: running, rewardState: rewardState,
     minimumSpend: campaign ? campaign.minimumEligibleSpend : null,
     senderReward: campaign && running ? campaign.senderReferralReward : 0,
-    deadline: mine && mine.expiresAt ? singaporeClock(mine.expiresAt) : null,
+    validUntil: mine && mine.expiresAt ? singaporeDate(mine.expiresAt) : null,
+    validUntilTime: mine && mine.expiresAt ? singaporeClock(mine.expiresAt) : null,
     replaces: other && (state === 'available' || state === 'ended') ? other : null,
     share: shareContent(offer.merchantName, running ? offer.rewardAmount : 0)
   };
@@ -3566,12 +3647,12 @@ function savedOfferSummary(demo) {
   const claim = getEffectiveVouchClaim(demo);
   if (!claim || (claim.status !== 'CLAIMED' && claim.status !== 'EXPIRED') || !claim.token) return null;
   const campaign = findCampaign(demo, claim.merchantId);
-  const running = Boolean(campaign && getCampaignAvailability(campaign, false).available);
+  const rewardState = vouchRewardState(campaign, claim.rewardAmount);
   return {
     token: claim.token, merchantId: claim.merchantId, merchantName: claim.merchantName,
     senderName: claim.senderName || null, rewardAmount: claim.rewardAmount, status: claim.status,
-    deadline: singaporeClock(claim.expiresAt), running: running,
-    unknown: !campaign || Boolean(campaign.recoveredAfterRestart && !running)
+    validUntil: singaporeDate(claim.expiresAt), running: rewardState === 'open',
+    paused: rewardState === 'paused', unknown: campaignDataMissing(campaign)
   };
 }
 
@@ -4223,16 +4304,103 @@ app.post('/recommendation/next', restartMatch);
 app.post('/recommendation/try-again', restartMatch);
 app.post('/recommendation/widen-distance', restartMatch);
 
+// ---------------------------------------------------------------------------
+// Payment selection: WHO is being paid. Smart Match "Choose this" (and a saved Shared Vouch offer) select
+// a merchant; with no selection the Scan tab shows the fixed sample merchant. Everything downstream
+// (generic demo QR, payment review, receipt, Vouch) is the same for both. The merchant is a snapshot kept in the session itself - the durable,
+// shared session store on Vercel - so a request reaching another instance, whose process-local
+// discovered-merchant registry and campaigns may never have seen this place, still pays the right
+// merchant. Distances are origin-relative and are never stored.
+// ---------------------------------------------------------------------------
+const PAYMENT_SELECTION_TTL_MS = 30 * 60 * 1000;
+
+function selectPaymentMerchant(demo, merchant, source) {
+  demo.paymentSelection = { merchant: stripOriginFields(merchant), source: source, selectedAt: Date.now() };
+  // A review left open for a DIFFERENT merchant is dropped, so switching merchants never pays the old one.
+  const pending = demo.currentScanPayment;
+  if (pending && pending.status === 'MERCHANT_FOUND' && pending.merchantId !== merchant.id) demo.currentScanPayment = null;
+}
+
+function claimMerchant(demo, claim) {
+  return findMerchantForDemo(demo, claim.merchantId) || claim.merchant ||
+    { id: claim.merchantId, merchantName: claim.merchantName, address: claim.address || '' };
+}
+
+// The merchant this visitor is paying now: { merchant, source }, { expired: true } or null.
+// A saved Shared Vouch offer counts as a selection of its merchant; whichever was chosen last wins.
+function currentPaymentSelection(demo) {
+  const claim = getEffectiveVouchClaim(demo);
+  const activeClaim = claim && claim.status === 'CLAIMED' &&
+    Date.now() - Date.parse(claim.claimedAt) <= PAYMENT_SELECTION_TTL_MS ? claim : null;
+  const selection = demo.paymentSelection;
+  const fresh = selection && selection.merchant && Date.now() - selection.selectedAt <= PAYMENT_SELECTION_TTL_MS ? selection : null;
+  if (activeClaim && (!fresh || Date.parse(activeClaim.claimedAt) >= fresh.selectedAt)) {
+    return { merchant: claimMerchant(demo, activeClaim), source: 'shared-vouch' };
+  }
+  if (fresh) return fresh;
+  if (selection && selection.merchant) return { expired: true };
+  // Sessions from before payment selections existed: an accepted Smart Match is still honoured.
+  if (selection === undefined && demo.recommendationAccepted && demo.selectedMerchantId) {
+    const merchant = findMerchantForDemo(demo, demo.selectedMerchantId);
+    if (merchant) return { merchant: merchant, source: 'smart-match' };
+  }
+  return null;
+}
+
+// A merchant this visitor can pay by id: the sample merchant, their own Smart Match pool, the shipped
+// demo merchants, or a place this server itself recorded (discovery, or a shared Vouch link).
+function selectableMerchant(demo, merchantId) {
+  if (typeof merchantId !== 'string' || !merchantId) return null;
+  return findMerchantForDemo(demo, merchantId);
+}
+
+// The merchant a QR tap / payment review is for, and how the visitor got here.
+function resolvePaymentMerchant(demo, merchantId) {
+  const selection = currentPaymentSelection(demo);
+  if (selection && selection.merchant && selection.merchant.id === merchantId) {
+    return { merchant: selection.merchant, source: selection.source };
+  }
+  // "Scan to pay" on a saved offer, any time before it expires: the offer itself says who is paid.
+  const claim = getEffectiveVouchClaim(demo);
+  if (claim && claim.status === 'CLAIMED' && claim.merchantId === merchantId) {
+    return { merchant: claimMerchant(demo, claim), source: 'shared-vouch' };
+  }
+  const merchant = selectableMerchant(demo, merchantId);
+  if (!merchant) return { error: selection && selection.expired ? 'expired' : 'invalid' };
+  const legacySmartMatch = demo.paymentSelection === undefined && demo.recommendationAccepted && demo.selectedMerchantId === merchant.id;
+  return { merchant: merchant, source: legacySmartMatch ? 'smart-match' : 'scan' };
+}
+
+function newScanJourney(merchant, source) {
+  return {
+    id: 'scan-' + randomUUID(), source: 'scan',
+    attributionSource: source === 'smart-match' ? 'smart-match' : 'scan',
+    merchantId: merchant.id, merchantName: merchant.merchantName, outlet: merchant.address,
+    // Kept so the Vouch link can carry a discovered merchant's identity to other instances.
+    merchantSnapshot: isLiveMerchant(merchant) ? stripOriginFields(merchant) : null,
+    enteredAmount: null, status: 'MERCHANT_FOUND', transactionId: null,
+    cashbackUsed: 0, netsPaid: 0, cashbackAwarded: 0, vouchDecision: 'pending'
+  };
+}
+
+// Reward terms are only ever this instance's own campaign, or one recovered fail-closed from the
+// selection snapshot (today's reward slots treated as used). Never invented, never reset.
+function paymentCampaign(demo, merchant) {
+  return findCampaign(demo, merchant.id) || recoverCampaignFailClosed(demo, merchant.id, merchant);
+}
+
 app.post('/recommendation/accept', function(req, res) {
   const demo = req.session.demo;
   const merchant = findMerchantForDemo(demo, demo.selectedMerchantId);
   if (!merchant || merchant.id !== req.body.merchantId ||
-      !merchantMatchesProfile(merchant, demo.profile, { ignoreDistance: isLiveMerchant(merchant) }) ||
-      !findCampaignForMerchant(merchant, demo)) {
+      !merchantMatchesProfile(merchant, demo.profile, { ignoreDistance: isLiveMerchant(merchant) })) {
     return res.redirect('/home?error=offer');
   }
+  // The merchant is valid, so the visitor can always go on to pay. Whether a reward is still on offer is
+  // decided on the payment review from this instance's own campaign (or none: no reward promised).
   if (!demo.recommendationAccepted) bumpCampaignMetric(demo, merchant.id, 'smartMatchAccepted');
   demo.recommendationAccepted = true;
+  selectPaymentMerchant(demo, merchant, 'smart-match');
   res.redirect('/scan');
 });
 
@@ -4250,63 +4418,50 @@ app.get('/scan', function(req, res) {
     if (!transaction) return transactionNotFound(res);
     return res.redirect(receiptUrl(transaction));
   }
-  const activeClaim = getEffectiveVouchClaim(demo);
-  const activeMerchantId = activeClaim && activeClaim.status === 'CLAIMED'
-    ? activeClaim.merchantId
-    : demo.recommendationAccepted && demo.selectedMerchantId ? demo.selectedMerchantId : null;
-  // 'foursquare' is kept so sessions saved before the provider was removed still resolve.
-  const scanMerchants = demo.nearbySource === 'google' || demo.nearbySource === 'foursquare'
-    ? demo.nearbyMerchants.slice() : fallbackMerchants.slice();
-  const activeMerchant = findMerchantForDemo(demo, activeMerchantId);
-  if (activeMerchant && !findMerchantById(scanMerchants, activeMerchant.id)) scanMerchants.unshift(activeMerchant);
+  // The merchant chosen on Home (or a saved Shared Vouch offer); otherwise the fixed sample merchant.
+  const selection = currentPaymentSelection(demo);
+  const expired = Boolean(selection && selection.expired);
+  if (expired) demo.paymentSelection = null;
+  const chosen = selection && selection.merchant ? selection : { merchant: DEMO_CAFE, source: 'sample' };
+  const errorMessages = {
+    invalid: 'We couldn’t find that merchant. Choose again from Home, or pay the demo merchant below.',
+    expired: 'Your merchant selection expired. Choose again from Home, or pay the demo merchant below.',
+    offer: 'Please choose a merchant again from Home, or pay the demo merchant below.'
+  };
   res.render('scan', {
-    error: req.query.error === 'invalid' || req.query.error === 'offer',
-    errorMessage: req.query.error === 'offer'
-      ? 'This offer is unavailable right now. Choose another merchant, or find a new match.' : null,
-    merchants: scanMerchants,
-    activeMerchantId: activeMerchantId
+    errorMessage: errorMessages[req.query.error] || (expired ? errorMessages.expired : null),
+    selected: chosen.merchant,
+    selectionSource: chosen.source,
+    demoSample: chosen.merchant.id === DEMO_CAFE.id
   });
 });
+// The generic demo QR: it only simulates scanning. WHO is paid is the selected merchant, posted back
+// as merchantId and checked against the selection. Tapping never confirms a payment.
 app.post('/scan', function(req, res) {
   const demo = req.session.demo;
-  const merchantId = req.body.merchantId;
-  const merchant = findMerchantForDemo(demo, merchantId);
-  if (!merchant || req.body.campaignId && req.body.campaignId !== merchant.id + '-campaign') {
-    return res.redirect('/scan?error=invalid');
-  }
+  const resolved = resolvePaymentMerchant(demo, req.body.merchantId);
+  if (resolved.error) return res.redirect('/scan?error=' + resolved.error);
+  const merchant = resolved.merchant;
+  if (req.body.campaignId && req.body.campaignId !== merchant.id + '-campaign') return res.redirect('/scan?error=invalid');
   const existing = demo.currentScanPayment;
   if (existing && existing.status === 'PAID') return res.redirect('/vouch/' + existing.transactionId);
-  if (existing && existing.status === 'MERCHANT_FOUND') return res.redirect('/scan/payment');
-  // Campaigns live in process memory, so a restart can leave a session merchant without one. Recovery
-  // is explicit and fail-closed; if the merchant is not trusted catalogue/session data the visitor gets
-  // a recoverable "offer unavailable" message instead of an error page.
-  const campaign = findCampaign(demo, merchant.id) || recoverCampaignFailClosed(demo, merchant.id);
-  if (!campaign) return res.redirect('/scan?error=offer');
-  demo.currentScanPayment = {
-    id: 'scan-' + randomUUID(), source: 'scan',
-    attributionSource: demo.recommendationAccepted && demo.selectedMerchantId === merchant.id ? 'smart-match' : 'scan',
-    merchantId: merchant.id, merchantName: merchant.merchantName, outlet: merchant.address,
-    enteredAmount: null, status: 'MERCHANT_FOUND', transactionId: null,
-    cashbackUsed: 0, netsPaid: 0, cashbackAwarded: 0, vouchDecision: 'pending'
-  };
-  campaign.metrics.scans += 1;
+  if (existing && existing.status === 'MERCHANT_FOUND' && existing.merchantId === merchant.id) return res.redirect('/scan/payment');
+  const campaign = paymentCampaign(demo, merchant);
+  demo.currentScanPayment = newScanJourney(merchant, resolved.source);
+  if (campaign) campaign.metrics.scans += 1;
   res.redirect('/scan/payment?m=' + encodeURIComponent(merchant.id));
 });
 app.get('/scan/payment', async function(req, res) {
   const demo = req.session.demo;
   let scan = demo.currentScanPayment;
 
-  // If session is cold (Vercel cold start) but ?m= is present, rebuild scan state on the fly.
+  // A review whose session state was lost (or already completed) is rebuilt from ?m= - but only for the
+  // merchant this visitor actually selected, never a substitute.
   if ((!scan || scan.status === 'COMPLETE') && req.query.m) {
-    const merchant = findMerchantForDemo(demo, req.query.m);
-    if (!merchant) return res.redirect('/scan?error=invalid');
-    scan = {
-      id: 'scan-' + randomUUID(), source: 'scan',
-      attributionSource: demo.recommendationAccepted && demo.selectedMerchantId === merchant.id ? 'smart-match' : 'scan',
-      merchantId: merchant.id, merchantName: merchant.merchantName, outlet: merchant.address,
-      enteredAmount: null, status: 'MERCHANT_FOUND', transactionId: null,
-      cashbackUsed: 0, netsPaid: 0, cashbackAwarded: 0, vouchDecision: 'pending'
-    };
+    const resolved = resolvePaymentMerchant(demo, String(req.query.m));
+    if (resolved.error) return res.redirect('/scan?error=' + resolved.error);
+    paymentCampaign(demo, resolved.merchant);
+    scan = newScanJourney(resolved.merchant, resolved.source);
     demo.currentScanPayment = scan;
   }
 
@@ -4321,7 +4476,7 @@ app.get('/scan/payment', async function(req, res) {
     !(await referralCooldownSafe(claim.senderUserId, claim.recipientUserId, scan.merchantId)) ? claim : null;
   res.render('payment', { journey: scan, scan: true,
     merchantCredit: getMerchantCredit(demo, scan.merchantId),
-    campaign: findCampaignForMerchant(findMerchantForDemo(demo, scan.merchantId), demo),
+    campaign: findCampaignForMerchant({ id: scan.merchantId }, demo),
     sharedClaim: sharedClaim,
     dailyRewardEarned: hasEarnedNormalRewardToday(demo, scan.merchantId) && !sharedClaim,
     error: req.query.error === 'amount' ? 'Enter $0.01–$1,000 with no more than two decimal places.' : null });
@@ -4373,13 +4528,26 @@ app.post('/scan/payment', async function(req, res) {
     try { await sharedVouchStore.releaseReferral(reservation.key, reservation.at); }
     catch (error) { logDiscovery('Shared Vouch referral reservation could not be released; it stays in place'); }
   }
+  // The selection has been paid: the next Scan starts from the sample merchant.
+  if (demo.paymentSelection && demo.paymentSelection.merchant && demo.paymentSelection.merchant.id === scan.merchantId) demo.paymentSelection = null;
   await persistReferral(transaction);
   res.redirect(receiptUrl(transaction));
 });
+// "Scan another merchant": drops the open review and the selection, back to the sample merchant.
+// A paid journey is never touched.
 app.post('/scan/cancel', function(req, res) {
   const demo = req.session.demo;
-  if (demo.currentScanPayment && demo.currentScanPayment.status === 'MERCHANT_FOUND' &&
-      req.body.journeyId === demo.currentScanPayment.id) demo.currentScanPayment = null;
+  const pending = demo.currentScanPayment;
+  if (pending && pending.status === 'MERCHANT_FOUND' && (!req.body.journeyId || req.body.journeyId === pending.id)) demo.currentScanPayment = null;
+  if (!pending || pending.status !== 'PAID') {
+    const selection = demo.paymentSelection;
+    // Leaving the Home pick: Home offers "Choose this" again, rather than a "Scan when you arrive" that
+    // would now open the sample merchant.
+    if (selection && selection.source === 'smart-match' && selection.merchant && selection.merchant.id === demo.selectedMerchantId) {
+      demo.recommendationAccepted = false;
+    }
+    demo.paymentSelection = null;
+  }
   res.redirect('/scan');
 });
 
@@ -4428,7 +4596,10 @@ app.post('/vouch/:id', async function(req, res) {
     if (!demo.vouchSenderKey) demo.vouchSenderKey = randomUUID();
     // The link carries everything the friend's page needs, fixed at creation: the reward amount,
     // the merchant's identity and destination. No payment amount, and no location of the sender.
-    vouch.rewardAmount = campaign ? campaign.rewardAmount : 0.50;
+    // The friend's reward is this merchant's own offer terms, recorded now - or none (0) when this server
+    // has no verified campaign for it (missing, or only recovered fail-closed). Never a default amount,
+    // never anyone's balance. Whether it can be earned (running, limits, minimum spend) is checked later.
+    vouch.rewardAmount = campaign && !campaign.recoveredAfterRestart ? campaign.rewardAmount : 0;
     vouch.link = buildSharedLink(demo, transaction, vouch, shareToken);
     vouch.linkStored = false;
     demo.paymentVerifiedVouches.unshift(vouch);
@@ -4454,23 +4625,33 @@ app.get('/vouch/:id/success', async function(req, res) {
   if (!vouch) return res.redirect('/home');
   if (vouch.link && !vouch.linkStored) await storeSharedLink(vouch);
   const campaign = findCampaign(demo, transaction.merchantId);
-  const rewardAmount = typeof vouch.rewardAmount === 'number' ? vouch.rewardAmount
-    : (campaign ? campaign.rewardAmount : 0);
-  const running = Boolean(campaign && getCampaignAvailability(campaign, false).available);
+  // Only the amount recorded on this Vouch is ever offered to the friend.
+  const rewardAmount = typeof vouch.rewardAmount === 'number' ? vouch.rewardAmount : 0;
+  const rewardState = vouchRewardState(campaign, rewardAmount);
+  const running = rewardState === 'open';
   res.render('vouch-success', { transaction: transaction, vouch: vouch,
     sharePath: '/offers/' + vouch.shareToken,
     linkReady: !vouch.link || vouch.linkStored,
-    rewardAmount: rewardAmount, running: running,
+    rewardAmount: rewardAmount, running: running, rewardState: rewardState,
     senderReward: campaign && running ? campaign.senderReferralReward : 0,
     minimumSpend: campaign ? campaign.minimumEligibleSpend : null,
     area: vouch.link ? vouch.link.area : null,
     share: shareContent(transaction.merchantName, running ? rewardAmount : 0) });
 });
 
-// A shared Vouch link can be opened in any demo session. "Save offer" stores a 20-minute saved offer
-// on the friend's own session; credit is only added after a qualifying payment (recordPayment).
+// A saved offer outlives its share link: once the link has gone, the offer page is built from the claim.
+function savedOfferLink(demo, token) {
+  const claim = getEffectiveVouchClaim(demo);
+  if (!claim || claim.token !== token) return null;
+  return Object.assign({ token: claim.token, merchantId: claim.merchantId, merchantName: claim.merchantName,
+    rewardAmount: claim.rewardAmount, senderUserId: claim.senderUserId, senderName: claim.senderName,
+    merchant: claim.merchant, address: claim.address }, claim.link, { linkExpired: true });
+}
+
+// A shared Vouch link can be opened in any demo session. "Save offer" stores an offer valid for one
+// calendar month on the friend's own session; credit is only added after a qualifying payment (recordPayment).
 app.get('/offers/:token', async function(req, res) {
-  const offer = await loadSharedLink(req.params.token);
+  const offer = await loadSharedLink(req.params.token) || savedOfferLink(req.session.demo, req.params.token);
   if (!offer) return res.status(404).render('shared-offer', { offer: null });
   res.render('shared-offer', Object.assign({ offer: offer }, await sharedOfferView(req.session.demo, offer)));
 });
@@ -4483,14 +4664,24 @@ app.post('/offers/:token/claim', async function(req, res) {
   // already rewarded, paused) leaves the session untouched, so repeat taps and refreshes are no-ops.
   // One saved offer per person: saving this one replaces any other saved offer, as before.
   if (view.state === 'available' || view.state === 'ended') {
+    // Saving again an offer that was only replaced by another keeps its original expiry.
+    if (!demo.savedOfferExpiries) demo.savedOfferExpiries = {};
+    const earlier = demo.savedOfferExpiries[offer.token];
+    const stillValid = earlier > Date.now();
+    const expiresAt = stillValid ? earlier : oneCalendarMonthAfter(Date.now());
+    demo.savedOfferExpiries[offer.token] = expiresAt;
     demo.activeVouchClaim = {
       vouchId: offer.vouchId, token: offer.token, merchantId: offer.merchantId,
       merchantName: offer.merchantName, rewardAmount: offer.rewardAmount, status: 'CLAIMED',
+      // Who the friend will pay, even on an instance that never discovered this place.
+      merchant: offer.merchant || null, address: offer.address || null,
       senderUserId: offer.senderUserId, senderName: offer.senderName, senderKey: offer.senderKey || null,
       recipientUserId: demo.user.id,
-      claimedAt: getCurrentDateAndTime().iso, expiresAt: Date.now() + CLAIM_EXPIRY_MS, transactionId: null
+      claimedAt: getCurrentDateAndTime().iso, expiresAt: expiresAt, expiryRule: 'calendar-month',
+      link: offer, transactionId: null
     };
-    view.campaign.metrics.sharedVouchClaims += 1;
+    if (!stillValid) view.campaign.metrics.sharedVouchClaims += 1;
+    retainSessionForSavedOffers(req);
   }
   res.redirect('/offers/' + encodeURIComponent(offer.token));
 });
@@ -4579,7 +4770,7 @@ app.get('/profile/vouches', function(req, res) {
   res.render('profile-vouches', { paymentVerifiedVouches: req.session.demo.paymentVerifiedVouches });
 });
 app.get('/profile/activity', function(req, res) {
-  res.render('profile-activity', { transactions: getActivityTransactions(req.session.demo) });
+  res.render('profile-activity', { groups: groupByPaymentDate(getActivityTransactions(req.session.demo)) });
 });
 // The Smart Match refine form: craving, mood, budget and walking distance for THIS meal. It no
 // longer offers a dietary selector, so an omitted dietaryPreference keeps the saved restriction;
@@ -4656,7 +4847,8 @@ app.post('/profile/include-unknown-price', function(req, res) {
 
 app.get('/transactions/:id', function(req, res) {
   const transaction = getOwnedTransaction(req.session.demo, req.params.id);
-  if (!isCompletedActivityTransaction(transaction)) return transactionNotFound(res);
+  // Unknown, unfinished and someone else's payments all get the same page, so nothing is revealed.
+  if (!isCompletedActivityTransaction(transaction)) return res.status(404).render('transaction-detail', { transaction: null });
   res.render('transaction-detail', { transaction: transaction });
 });
 
@@ -5127,6 +5319,7 @@ if (require.main === module) {
   });
 }
 module.exports = { app: app, createInitialDemo: createInitialDemo, demoStore: demoStore,
+  oneCalendarMonthAfter: oneCalendarMonthAfter,
   getNearbyMerchants: getNearbyMerchants, getEligibleMerchants: getEligibleMerchants,
   getSmartRecommendation: getSmartRecommendation,
   validateRankingResponseForTest: validateRankingResponse,

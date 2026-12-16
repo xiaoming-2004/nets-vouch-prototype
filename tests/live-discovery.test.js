@@ -773,7 +773,7 @@ test('RESTART 2: a recovered campaign still enforces its limits and does not mut
   assert.equal(getMerchantCampaigns().length, lengthAfterRecovery, 'recovery happens once');
 });
 
-test('RESTART 3: Choose this after a restart gives a recoverable response, not an error page', async function() {
+test('RESTART 3: Choose this after a restart still reaches the payment, with no reward promised', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   installGoogle([place('restart-a', 'Restart Cafe', 100), place('restart-b', 'Other Place', 200)]);
   const v = await started();
@@ -781,10 +781,21 @@ test('RESTART 3: Choose this after a restart gives a recoverable response, not a
   simulateServerRestartForTest();
   const accept = await v.request('/recommendation/accept', { merchantId: 'google-restart-a' });
   assert.equal(accept.status, 302);
-  assert.equal(accept.location, '/home?error=offer');
+  assert.equal(accept.location, '/scan');
+  assert.match((await v.request('/scan')).html, /Restart Cafe[\s\S]*data-demo-qr/);
+  assert.match((await v.request('/scan', { merchantId: 'google-restart-a' })).location, /^\/scan\/payment/);
+  const review = await v.request('/scan/payment');
+  assert.ok(!/data-reward-eligibility|Earn \$/.test(review.html), 'unverifiable terms: no reward promised');
+  const journey = (await v.demo()).currentScanPayment;
+  assert.equal(journey.attributionSource, 'smart-match');
+  await v.request('/scan/payment', { journeyId: journey.id, amount: '20.00' });
+  const tx = (await v.demo()).transactions[0];
+  assert.equal(tx.merchantName, 'Restart Cafe');
+  assert.equal(tx.source, 'SMART_MATCH');
+  assert.equal(tx.promisedReward, 0, 'counters cannot be verified after a restart, so nothing is issued');
 });
 
-test('RESTART 4: if the merchant is not trusted session or catalogue data, Scan shows "offer unavailable", not a 500', async function() {
+test('RESTART 4: a server-known merchant whose campaign was lost can still be paid, with no reward promised', async function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   installGoogle([place('shared-x', 'Shared X', 100), place('shared-y', 'Shared Y', 200)]);
   const first = await started();
@@ -796,10 +807,19 @@ test('RESTART 4: if the merchant is not trusted session or catalogue data, Scan 
   await second.request('/home');
   const scan = await second.request('/scan', { merchantId: 'google-shared-x' });
   assert.equal(scan.status, 302);
-  assert.equal(scan.location, '/scan?error=offer');
-  const page = await second.request('/scan?error=offer');
-  assert.equal(page.status, 200);
-  assert.match(page.html, /This offer is unavailable right now/);
+  assert.match(scan.location, /^\/scan\/payment/);
+  const journey = (await second.demo()).currentScanPayment;
+  assert.equal(journey.merchantName, 'Shared X');
+  await second.request('/scan/payment', { journeyId: journey.id, amount: '20.00' });
+  assert.equal((await second.demo()).transactions[0].promisedReward, 0);
+  // An id nobody recorded is still refused, with a way back.
+  const third = visitor();
+  await third.request('/home');
+  const unknown = await third.request('/scan', { merchantId: 'google-never-seen' });
+  assert.equal(unknown.location, '/scan?error=invalid');
+  const invalidPage = (await third.request('/scan?error=invalid')).html;
+  assert.match(invalidPage, /We couldn’t find that merchant\. Choose again from Home, or pay the demo merchant below\./);
+  assert.match(invalidPage, /value="vouch-demo-cafe"/, 'the clearly labelled sample merchant, not a silent substitute');
 });
 
 test('RESTART 5: reward-limit enforcement is unchanged for ordinary campaigns', async function() {

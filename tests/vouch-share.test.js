@@ -168,22 +168,14 @@ test('SENDER: one Vouch per payment; share page states the fixed benefit and one
   const share = (await jia.request('/vouch/' + tx.id + '/success')).html;
   assert.match(share, /Vouch created<\/h1>/);
   assert.match(share, /Tasty/);
-  assert.match(share, /After a demo payment/);
   assert.ok(!/Verified NETS visit|Payment-Verified Vouch|when they do|Your friend earns/.test(share), 'old wording gone');
-  assert.match(share, /Your friend can earn \$0\.50 credit<\/p>/);
-  assert.match(share, /Save this offer and pay here within 20 minutes of saving\./);
-  assert.match(share, /You can earn \$0\.20 too<\/p>/);
-  assert.match(share, /When your friend makes a qualifying payment\./);
+  assert.match(share, /Your friend can earn<\/span> <strong>\$0\.50<\/strong> <small>Vouch Credit</);
+  assert.match(share, /You can earn<\/span> <strong>\$0\.20<\/strong>/);
   assert.match(share, /<div class="vx-actions">[\s\S]*data-share-platform="native"[\s\S]*>Done<\/button><\/form>\s*<\/div>/, 'sharing actions and Done grouped');
-  assert.match(share, /Simulated rewards · Conditions apply/);
-  // Detailed conditions sit in a disclosure, with the actual values.
-  assert.match(share, /<details class="vx-how">\s*<summary><span class="vx-how-note">Simulated rewards · Conditions apply<\/span><span class="vx-how-label">How it works<\/span><\/summary>/);
-  assert.match(share, /The 20 minutes start when your friend saves it\./);
-  assert.match(share, /Spend \$5\.00 or more, with at least \$1 paid by NETS\./);
-  assert.match(share, /daily reward limits and budget/);
-  assert.match(share, /Each friend can earn from your Vouches at Green Bowl once every 30 days\./);
-  assert.match(share, /Credit can only be used at Green Bowl\./);
-  assert.match(share, /Your \$0\.20 credit is added only if your friend qualifies\./);
+  assert.match(share, /Simulated rewards/);
+  assert.ok(!/vx-how|Conditions apply/.test(share), 'one short rule instead of a disclosure');
+  assert.match(share, /<li>Minimum spend: \$5<\/li>\s*<li>Use within 1 month of saving<\/li>/);
+  assert.ok(!/20 min/.test(share));
   assert.equal((share.match(/class="button share-primary"[^>]*data-share-platform="native"/g) || []).length, 1, 'one primary action');
   // Every method lives in one container that holds the one URL and one message.
   assert.equal((share.match(/data-share-path="/g) || []).length, 1);
@@ -191,19 +183,19 @@ test('SENDER: one Vouch per payment; share page states the fixed benefit and one
   for (const platform of ['native', 'whatsapp', 'telegram', 'copy']) {
     assert.match(share, new RegExp('data-share-platform="' + platform + '"'));
   }
-  assert.match(share, /data-share-text="I Vouched for Green Bowl on Vouch\. Save the offer and you can earn \$0\.50 credit there with a qualifying NETS payment within 20 minutes of saving\."/);
+  assert.match(share, /data-share-text="I Vouched for Green Bowl on Vouch\. Save the offer and you can earn \$0\.50 credit there with a qualifying NETS payment\. A saved offer is valid for one month\."/);
   assert.equal((share.match(/role="status"/g) || []).length, 1, 'one reserved status region');
   assert.ok(share.indexOf('>Done<') > share.indexOf('data-share-platform="copy"'), 'Done sits beneath the sharing actions');
   // The privacy sentence is only true because neither the page nor the shared text carries the amount.
   assert.ok(!share.includes('7.20'), 'the payment amount stays private');
-  assert.match(share, /Your payment amount isn(?:'|&#39;)t shared\./);
+  assert.match(share, /Your payment amount stays private\./);
 });
 
 test('SENDER: the reward is fixed into the Vouch, even after the merchant changes the offer', async function() {
   const created = await createVouch('green-bowl');
   campaign('green-bowl').rewardAmount = 0.90;
   const share = (await created.jia.request('/vouch/' + created.tx.id + '/success')).html;
-  assert.match(share, /Your friend can earn \$0\.50 credit/);
+  assert.match(share, /Your friend can earn<\/span> <strong>\$0\.50</);
   assert.ok(!share.includes('$0.90'));
   const darrenV = await darren();
   assert.match((await darrenV.request(created.path)).html, /You can earn \$0\.50 credit/);
@@ -242,10 +234,10 @@ test('FRIEND: available card shows sender, merchant, address, tag, fixed amount,
   assert.match(page, /Hidden gem/);
   assert.match(page, /After a demo payment/);
   assert.match(page, /You can earn \$0\.50 credit<\/h1>/);
-  assert.match(page, /Save the offer, then make a qualifying payment at Green Bowl within 20 minutes of saving\./);
+  assert.match(page, /Save offer → Pay before expiry → Earn credit/);
   assert.match(page, /Jia can earn \$0\.20 credit too if you qualify\./);
-  assert.match(page, /Simulated rewards · Conditions apply/);
-  assert.match(page, /The 20 minutes start when you save it\./);
+  assert.match(page, /Conditions apply<[\s\S]*Simulated rewards/);
+  assert.match(page, /A saved offer is valid for one calendar month from when you save it\./);
   assert.match(page, /Spend \$5\.00 or more, with at least \$1 paid by NETS\./);
   assert.match(page, /You can earn from Jia(?:'|&#39;)s Vouches at Green Bowl once every 30 days\./);
   assert.match(page, /Credit can only be used at Green Bowl\./);
@@ -275,14 +267,13 @@ test('FRIEND: save -> saved with exact deadline -> Scan to pay goes straight to 
   assert.equal(claim.rewardAmount, 0.50);
   assert.equal(campaign('green-bowl').metrics.sharedVouchClaims, before + 1, 'repeat and concurrent taps save once');
   assert.equal(credit(await d.state(), 'green-bowl'), 0, 'saving grants no credit');
-  const deadline = new Date(claim.expiresAt).toLocaleTimeString('en-SG', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Singapore' });
+  const validUntil = new Date(claim.expiresAt).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Singapore' });
 
   const saved = (await d.request(created.path)).html;
   assert.equal(state(saved), 'saved');
-  assert.ok(saved.includes('Pay by ' + deadline + '</h1>'), 'exact deadline shown');
+  assert.ok(saved.includes('Saved · Valid until ' + validUntil + '</h1>'), 'exact expiry date shown');
   assert.match(saved, /can earn you \$0\.50 credit/);
   assert.ok(!/data-share-platform/.test(saved));
-  assert.match(saved, /20 minutes from when you saved it/);
   assert.match(saved, /<form method="POST" action="\/scan"[^>]*><input type="hidden" name="merchantId" value="green-bowl"><button class="button" type="submit">Scan to pay at Green Bowl<\/button>/);
   // Refreshing the saved page changes nothing.
   await d.request(created.path);
@@ -350,10 +341,10 @@ test('FRIEND: saved window ended shows when it ended and allows saving again (ex
   await d.change(function(demo) { demo.activeVouchClaim.expiresAt = Date.now() - 1000; });
   const ended = (await d.request(created.path)).html;
   assert.equal(state(ended), 'ended');
-  assert.match(ended, /Saved window ended at \d{1,2}:\d{2}\s?(am|pm)/);
+  assert.match(ended, /Saved offer expired on \d{1,2} \w+ \d{4}/);
   assert.match(ended, />Save again</);
   const rewards = (await d.request('/profile/rewards')).html;
-  assert.match(rewards, /Your 20-minute window ended at/);
+  assert.match(rewards, /Your saved offer expired on/);
   assert.match(rewards, new RegExp('href="' + created.path + '">View offer'));
   await d.request(created.path + '/claim', {});
   const claim = (await d.state()).activeVouchClaim;
@@ -432,7 +423,7 @@ test('REWARDS: the saved offer can be found again with its deadline and a Scan a
   await d.request(created.path + '/claim', {});
   const rewards = (await d.request('/profile/rewards')).html;
   assert.match(rewards, /Saved offer · from Jia/);
-  assert.match(rewards, /Pay by \d{1,2}:\d{2}\s?(am|pm) and you can earn \$0\.50 credit with a qualifying payment/);
+  assert.match(rewards, /Saved · Valid until \d{1,2} \w+ \d{4}[\s\S]*qualifying payment before then to earn \$0\.50 credit/);
   assert.match(rewards, /<input type="hidden" name="merchantId" value="green-bowl"><button class="button" type="submit">Scan to pay at Green Bowl/);
   // The sender finds their Vouch again in My Vouches, with Share again.
   assert.match((await created.jia.request('/profile/vouches')).html, new RegExp('href="/vouch/' + created.tx.id + '/success">Share again'));
@@ -759,7 +750,8 @@ test('STORE: a discovered merchant unknown on this instance is recognised from t
   // Its daily campaign state lives on the instance that created it, so here it fails closed, and is
   // shown as missing state - not as a pause by the merchant.
   assert.equal(state(page.html), 'unavailable');
-  assert.match(page.html, /Offer unavailable/);
+  assert.match(page.html, /No reward offer available right now/);
+  assert.ok(!/isn(?:'|&#39;)t offering credit|has ended/.test(page.html), 'missing data is not shown as a pause or an ended offer');
   assert.match(page.html, /This isn(?:'|&#39;)t a pause by Kopi Corner/);
   assert.match(page.html, /href="\/offers\/vouch-7-abc">Try again</);
   assert.ok(!/isn't offering credit right now|>Save offer</.test(page.html));

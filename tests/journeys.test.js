@@ -122,7 +122,8 @@ test('payment IDs and consumer receipts/Vouches are private to their owner', asy
   for (const path of ['/transactions/', '/payment-success/', '/vouch/']) {
     const denied = await darren.request(path + jiaTransaction.id);
     assert.equal(denied.status, 404);
-    assert.equal(denied.html, 'Payment not found');
+    if (path === '/transactions/') assert.ok(denied.html.includes('Payment not found') && !denied.html.includes(jiaTransaction.merchantName));
+    else assert.equal(denied.html, 'Payment not found');
   }
   assert.equal((await darren.request('/vouch/' + jiaTransaction.id + '/success')).status, 404);
   assert.equal((await darren.request('/vouch/' + jiaTransaction.id, { action: 'create' })).status, 404);
@@ -524,7 +525,7 @@ test('Switching demo identity keeps Jia and Darren consumer state separate', asy
   assert.equal(state.transactions[0].id, 'jia-only');
 });
 
-test('Shared Vouch claim expires after 20 minutes and stops redeeming as a referral', async function() {
+test('Shared Vouch claim expires at its stored expiry and stops redeeming as a referral', async function() {
   const sender = visitor();
   await sender.request('/home');
   const pending = await scan(sender, 'green-bowl');
@@ -541,7 +542,7 @@ test('Shared Vouch claim expires after 20 minutes and stops redeeming as a refer
   await receiver.change(function(demo) { demo.activeVouchClaim.expiresAt = Date.now() - 1000; });
 
   const expiredView = await receiver.request(offerPath);
-  assert.match(expiredView.html, /Saved window ended at/);
+  assert.match(expiredView.html, /Saved offer expired on/);
   assert.match(expiredView.html, />Save again</);
 
   const scanned = await scan(receiver, 'green-bowl');
