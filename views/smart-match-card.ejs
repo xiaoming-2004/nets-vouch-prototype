@@ -7,10 +7,11 @@ var whyText = locals.matchExplanationGeneric ? '' : (locals.matchExplanation || 
 if (!whyText && locals.searchLabel) {
   var whyCat = String(recommendation.categoryLabel || 'place');
   var whyDist = display.distanceText ? String(display.distanceText).replace(/\s*away$/, '') : '';
-  var whyNext = /^Next/.test(searchLabel.closest);
-  var whyFor = searchLabel.foundFor === 'nearby food' ? 'food option' : 'match for your ' + searchLabel.foundFor + ' search';
-  whyText = (whyNext ? 'Next-closest ' : 'Closest ') + whyFor + ' \u2014 a ' + whyCat + (whyDist ? ' ' + whyDist + ' from you' : ' near you') + '.';
+  // What was found, never a claim that nothing closer exists.
+  // The distance is already in the header, so the sentence stays short.
+  whyText = searchLabel.closest + ' \u2014 a ' + whyCat + (whyDist ? '' : ' near you') + '.';
 }
+var looking = locals.lookingFor || null;
 %>
 <article class="match-card reveal" data-merchant-id="<%= recommendation.id %>">
 <div class="match-copy">
@@ -49,7 +50,8 @@ if (!whyText && locals.searchLabel) {
 <% } %>
 <% if (locals.autoFallback) { %><p class="demo-merchant-label"><strong>Demo merchant — live nearby results are unavailable</strong> · fictional, not a real place.<% if (locals.autoFallbackReason) { %> <span class="fallback-reason"><%= autoFallbackReason %></span><% } %> <button class="text-button" type="button" data-use-live-merchants>Retry live search</button><% if (locals.canBroaden) { %><button class="text-button" type="button" data-broaden-search>Search broader</button><% } %></p>
 <% } else if (locals.demoMerchants) { %><p class="demo-merchant-label"><strong>Demo merchant (fictional)</strong> · not a real place near you. <button class="text-button" type="button" data-use-live-merchants>Back to live search</button></p><% } %>
-<% if (whyText) { %><p class="result-why"><span class="result-why-head"><span class="result-why-label">Why this match</span></span><span class="result-why-text" title="<%= whyText %>"><%= whyText %></span></p><% } %>
+<%# "Looking for" takes the place of the Why label row, so the card gains no height. %>
+<% if (whyText || looking) { %><p class="result-why"><% if (looking) { %><span class="result-looking" data-looking-for><span>Looking for: <strong><%= looking.label %></strong></span><% if (looking.avoiding) { %><span>· <%= looking.avoiding %> <span class="looking-note">(menus not checked)</span></span><% } %><% if (profile && !recommendationAccepted) { %><span>· <button class="looking-edit" type="button" data-edit-craving>Edit</button></span><% } %></span><% } else { %><span class="result-why-head"><span class="result-why-label">Why this match</span></span><% } %><% if (whyText) { %><span class="result-why-text" title="<%= whyText %>"><%= whyText %></span><% } %></p><% } %>
 <% if (display.dietary) { %><p class="result-diet-note"><%= display.dietary.note %></p><% } %>
 <% if (campaign && dailyRewardEarned) { %><p class="reward earned">Today's <%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> earned ✓<small>You can still use your available <%= recommendation.merchantName %> Vouch Credit.</small></p><% } else if (campaign) { %><p class="reward"><span class="reward-main"><%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %></span> <small>Once daily · Spend $<%= campaign.minimumEligibleSpend.toFixed(2) %>+ · Pay with NETS · Credit usable only at <%= recommendation.merchantName %>.</small></p><% } else { %><p class="reward reward--ended" role="status">This offer has ended. Choose another spot.</p><% } %>
 <% if (campaign && !recommendationAccepted) { %><form method="POST" action="/recommendation/accept" data-single-submit><input type="hidden" name="merchantId" value="<%= recommendation.id %>"><button class="button" type="submit">Choose this</button></form><% } %>

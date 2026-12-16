@@ -1451,7 +1451,8 @@ async function fetchGooglePlaces(mode, origin, detail, options) {
   const timeoutMs = requestBudget.callTimeout(PLACES_REQUEST_TIMEOUT_MS);
   if (timeoutMs < MIN_CALL_MS) {
     requestBudget.markDeadlineHit('google ' + mode + ' search skipped');
-    return { ok: false, merchants: [], note: 'deadline' };
+    // Never sent, so it does not use up the cycle's request budget.
+    return { ok: false, merchants: [], note: 'deadline', notSent: true };
   }
   const controller = new AbortController();
   const timeout = setTimeout(function() { controller.abort(); }, timeoutMs);
@@ -1653,31 +1654,52 @@ function mergeDietaryRequirements(saved, fromText) {
   return { dietary: null, conflict: true };
 }
 
-function validateIntentResponse(content, raw, mood, rules, merged) {
+// Exclusions as the card shows them ("avoiding sushi").
+function exclusionLabel(exclusions) {
+  return (exclusions || []).length ? 'avoiding ' + exclusions.map(function(e) { return e.term; }).join(', ') : '';
+}
+
+function shortLabel(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= 40) return clean;
+  const cut = clean.slice(0, 40);
+  return (cut.lastIndexOf(' ') > 20 ? cut.slice(0, cut.lastIndexOf(' ')) : cut) + '…';
+}
+
+// ctx: { text (typed words minus exclusion phrases), exclusions (deterministic) }.
+function validateIntentResponse(content, raw, mood, rules, merged, ctx) {
   const parsed = JSON.parse(String(content).trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, ''));
   if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
-  const queryText = typeof parsed.searchQuery === 'string' ? parsed.searchQuery.trim() : '';
-  const unrestricted = parsed.unrestricted === true && !queryText && !mood && rules.unrestricted;
-  const searchQuery = unrestricted ? '' : validateSearchIntent(JSON.stringify({ searchQuery: queryText }), raw, true).searchQuery;
   const cuisineTypes = Array.isArray(parsed.cuisineTypes) ? parsed.cuisineTypes.filter(function(type) {
     return typeof type === 'string' && /^[a-z][a-z_]{2,40}$/.test(type);
   }).slice(0, 5) : [];
   const venue = rules.venue !== 'any' ? rules.venue : (parsed.venue === 'stall' || parsed.venue === 'restaurant' ? parsed.venue : 'any');
-  return { searchQuery: searchQuery, cuisineTypes: cuisineTypes, dietary: merged.dietary, venue: venue,
-    unrestricted: unrestricted, source: 'GROQ' };
+  const hasQueries = (Array.isArray(parsed.queries) && parsed.queries.length) || (typeof parsed.searchQuery === 'string' && parsed.searchQuery.trim());
+  if (parsed.unrestricted === true && !hasQueries && !mood && rules.unrestricted) {
+    return Object.assign({}, rules, { cuisineTypes: [], venue: venue, source: 'GROQ' });
+  }
+  const checked = searchDiscovery.validateStructuredIntent(parsed, { text: ctx.text, rawText: raw, exclusions: ctx.exclusions, moodTerm: mood });
+  // The same safety checks as before for every query: no places, brands, numbers or symbols added.
+  const queries = checked.queries.map(function(q) { return validateSearchIntent(JSON.stringify({ searchQuery: q }), raw, true).searchQuery; });
+  const exclusions = ctx.exclusions.concat(checked.exclusions.map(function(term) { return { term: term, strict: false }; }));
+  return { searchQuery: queries[0] || '', queries: queries, label: checked.label || shortLabel(ctx.text || rules.label),
+    dishes: checked.dishes, qualities: checked.qualities, exclusions: exclusions, clarify: checked.clarify,
+    cuisineTypes: cuisineTypes, dietary: merged.dietary, venue: venue, unrestricted: false, source: 'GROQ' };
 }
 
 async function callIntentProvider(raw, mood, detected) {
   const messages = [
     { role: 'system', content: [
-      SEARCH_INTENT_SYSTEM_MARKER + ' for finding places to eat a meal, and report what the customer explicitly asked for.',
-      'Keep the customer\'s own food words. Use plain lowercase words for anything you add. Never add locations, merchant names, brands, prices, ratings or words like "best".',
-      'Do NOT put dietary words (halal, vegetarian, vegan) in searchQuery; report them only in "dietary" if the customer wrote them and did not negate them. Never invent a dietary requirement.',
-      'A negated phrase ("not halal", "no dietary restrictions") is NOT a requirement. Leave negated words out of searchQuery.',
-      'If the craving is vague, stay general - never invent a specific dish. Use unrestricted=true with an empty searchQuery only when the customer asks for anything nearby.',
-      'cuisineTypes: up to 5 Google Places type identifiers (lowercase_with_underscores, e.g. ramen_restaurant) only if clearly implied, otherwise [].',
-      'venue: "stall" for hawker/food court/stall wording, "restaurant" for restaurant/fancy/sit-down wording, otherwise "any".',
-      'At most ' + SEARCH_INTENT_MAX_WORDS + ' words. Reply with JSON only: {"searchQuery":"","cuisineTypes":[],"dietary":null,"venue":"any","unrestricted":false}'
+      SEARCH_INTENT_SYSTEM_MARKER + ' (or up to 3 for a broad mood) for finding places to eat a meal, and report what the customer explicitly asked for.',
+      'queries: 1 to 3 short Google Maps food searches (each at most 6 plain lowercase words). A specific dish is ONE query that keeps the dish (fix spelling if needed). Several dishes ("ramen or pho") get one query each.',
+      'For a mood or quality ("light but filling", "something warm") interpret it directly as concrete foods, e.g. "light but filling" -> ["poke bowl","sliced fish soup","grain bowl"]. Each query must satisfy EVERY quality at once; list them in covers. Never split a combination into one query per quality.',
+      'qualities: the quality words the customer typed (e.g. ["light","filling"]). dishes: dishes the customer typed. exclusions: foods or qualities the customer said no to; never put them in a query.',
+      'Never add locations, merchant names, brands, prices, ratings, health or calorie words, or words like "best". Do NOT put dietary words (halal, vegetarian, vegan) in any query; report them only in "dietary". Never invent a dietary requirement. A negated phrase ("not halal") is NOT a requirement.',
+      'label: at most 5 words describing what you understood, e.g. "light but filling meal".',
+      'clarify: only when the request has two clearly different meanings, give {"question":"","options":["",""]} (2-3 short options); otherwise null.',
+      'cuisineTypes: up to 5 Google Places type identifiers (e.g. ramen_restaurant) only if clearly implied, otherwise []. venue: "stall" for hawker/food court/stall wording, "restaurant" for restaurant/fancy/sit-down wording, otherwise "any".',
+      'Use unrestricted=true with no queries only when the customer asks for anything nearby.',
+      'Reply with JSON only: {"queries":[{"q":"","covers":[]}],"dishes":[],"qualities":[],"exclusions":[],"label":"","clarify":null,"cuisineTypes":[],"dietary":null,"venue":"any","unrestricted":false}'
     ].join('\n') },
     { role: 'user', content: (mood ? 'Food chip: ' + getMoodCuisineLabel(mood) + '\n' : '') + 'Craving: ' + raw }
   ];
@@ -1693,6 +1715,15 @@ async function interpretSearchIntent(profile, options) {
   const priceLimits = searchDiscovery.findPriceLimits(typed);
   const raw = priceLimits.length ? searchDiscovery.stripPriceLimits(typed) : typed;
   const detected = searchDiscovery.detectConstraints(raw);
+  // Exclusions hold on every path (model answer, model failure, fictional fallback). Strict wording
+  // ("allergic to", "can't eat") is a need Vouch cannot check, so it is asked about like other such needs.
+  const excluded = searchDiscovery.detectExclusions(detected.cleanedText);
+  excluded.exclusions.filter(function(e) { return e.strict; }).forEach(function(e) {
+    if (detected.unhandled.indexOf(e.term) === -1) detected.unhandled.push(e.term);
+  });
+  let searchText = searchDiscovery.stripExclusions(detected.cleanedText, excluded.spans);
+  // "No mushrooms please": with the exclusion taken out nothing food-like is left, so it is any food, minus that.
+  if (excluded.exclusions.length && !searchDiscovery.interpretationWords(searchText).length) searchText = '';
   const mood = isActiveMood(profile.moodCuisine) ? normaliseMoodCuisine(profile.moodCuisine) : null;
   const saved = isActiveRestriction(profile.dietaryPreference) ? profile.dietaryPreference : null;
   const merged = mergeDietaryRequirements(saved, detected.dietary);
@@ -1709,19 +1740,29 @@ async function interpretSearchIntent(profile, options) {
     return { clarification: clarification('unverifiable-constraint', 'Vouch can only check halal, vegetarian and vegan, and only from what merchants declare. It cannot check "' +
       detected.unhandled.join('", "') + '". Edit your craving, or continue and check with the merchant yourself.', true) };
   }
-  const rules = searchDiscovery.buildDeterministicIntent(raw, mood, detected);
+  const rules = searchDiscovery.buildDeterministicIntent(raw, mood, Object.assign({}, detected, { cleanedText: searchText }));
   rules.dietary = merged.dietary;
-  const hasText = Boolean(detected.cleanedText) && !searchDiscovery.UNRESTRICTED_PATTERN.test(detected.cleanedText);
+  rules.exclusions = excluded.exclusions;
+  rules.queries = rules.unrestricted ? [] : [rules.searchQuery];
+  rules.label = shortLabel(searchText && !searchDiscovery.UNRESTRICTED_PATTERN.test(searchText) ? searchText :
+    mood ? getMoodCuisineLabel(mood).toLowerCase() : 'any food nearby');
+  const hasText = Boolean(searchText) && !searchDiscovery.UNRESTRICTED_PATTERN.test(searchText);
   if (!hasText) return { intent: rules };
   try {
     if (!process.env[SEARCH_INTENT_PROVIDER.keyEnv]) throw new Error('no interpretation key');
     const content = await callIntentProvider(raw, mood, detected);
-    const intent = validateIntentResponse(content, raw, mood, rules, merged);
-    logDiscovery('Smart Match interpretation: GROQ' + (intent.unrestricted ? ' (unrestricted)' : ' (specific search)'));
-    return { intent: intent };
+    const intent = validateIntentResponse(content, raw, mood, rules, merged, { text: searchText, exclusions: excluded.exclusions });
+    logDiscovery('Smart Match interpretation: GROQ' + (intent.unrestricted ? ' (unrestricted)' : ' (' + intent.queries.length + ' quer' +
+      (intent.queries.length === 1 ? 'y' : 'ies') + (intent.clarify ? ', ambiguous' : '') + ')'));
+    if (intent.clarify && !(options && options.continueAnyway)) {
+      // Two clearly different readings: ask. Continuing uses the model's queries, or the user's own words.
+      return { clarification: Object.assign(clarification('ambiguous', intent.clarify.question, true), { options: intent.clarify.options }),
+        continueIntent: intent.queries.length ? intent : rules };
+    }
+    return { intent: intent.queries.length ? intent : rules };
   } catch (error) {
     // The raw words are safe to search only when no negation is left unresolved.
-    if (UNRESOLVED_NEGATION_PATTERN.test(rules.searchQuery)) {
+    if (excluded.unparsed.length || UNRESOLVED_NEGATION_PATTERN.test(rules.searchQuery)) {
       logDiscovery('Interpretation unavailable (' + safeErrorLabel(error) + '): negation cannot be preserved safely');
       return { clarification: clarification('interpretation-unavailable', 'We could not interpret that request just now ("' +
         raw + '"), and it contains a "no/not/without". Rephrase it without the negative, or try again.', false) };
@@ -1745,10 +1786,21 @@ async function prepareSearch(demo, options) {
   const existing = demo.searchState && demo.searchState.signature === signature ? demo.searchState : null;
   let intent = existing && existing.intent;
   if (!intent) {
-    const interpreted = await interpretSearchIntent(demo.profile, { continueAnyway: allowUnhandled });
-    if (interpreted.clarification) return { clarification: interpreted.clarification };
-    intent = interpreted.intent;
-    demo.searchState = { signature: signature, intent: intent, rungsDone: [], requestsUsed: 0, lastError: null };
+    // An ambiguity question already cost the cycle's one interpretation call; continuing reuses its answer.
+    const pending = demo.pendingIntent && demo.pendingIntent.signature === signature ? demo.pendingIntent.intent : null;
+    if (pending && allowUnhandled) {
+      intent = pending;
+    } else {
+      const interpreted = await interpretSearchIntent(demo.profile, { continueAnyway: allowUnhandled });
+      if (interpreted.clarification) {
+        demo.pendingIntent = interpreted.continueIntent ? { signature: signature, intent: interpreted.continueIntent } : null;
+        return { clarification: interpreted.clarification };
+      }
+      intent = interpreted.intent;
+    }
+    demo.pendingIntent = null;
+    demo.searchState = { signature: signature, intent: intent, rungsDone: [], requestsUsed: 0, failedRequests: 0,
+      familyRadius: {}, excludedCount: 0, lastError: null };
     demo.nearbyMerchants = [];
     demo.nearbySource = null;
   }
@@ -1761,11 +1813,11 @@ async function prepareSearch(demo, options) {
 // as soon as enough candidates qualify, with at most MAX_DISCOVERY_REQUESTS Google requests per cycle.
 // A short page is never treated as proof that nothing else exists.
 // ---------------------------------------------------------------------------
-function markIntentResults(merchants, intent, profile, useNearby, rung) {
+function markIntentResults(merchants, intent, profile, useNearby, rung, query) {
   const specific = isSpecificCraving(profile.craving);
   const mood = isActiveMood(profile.moodCuisine);
   const kind = useNearby ? 'nearby' : specific && mood ? 'combined' : specific ? 'craving' : mood ? 'mood' : 'craving';
-  markSearchResults(merchants, kind, useNearby ? 'Nearby food (' + rung + ' m)' : intent.searchQuery);
+  markSearchResults(merchants, kind, useNearby ? 'Nearby food (' + rung + ' m)' : query || intent.searchQuery);
   merchants.forEach(function(m) {
     m.relevanceEvidence = searchDiscovery.relevanceEvidence(m, intent);
     m.venueEvidence = searchDiscovery.venueEvidence(m);
@@ -1784,42 +1836,103 @@ function liveQualifyingCount(demo, search, origin) {
 // declared it for THAT SAME Place ID (the declaration lives on the campaign keyed by 'google-<placeId>').
 // Curated fictional merchants never enter a live pool, so they can neither outrank nor accompany it.
 
+// The searches of one cycle: one Nearby family for "anything nearby", otherwise one Text Search family per
+// interpreted query (1-3).
+function searchFamilies(intent) {
+  if (intent.unrestricted) return [{ key: 'nearby', mode: 'nearby', query: null }];
+  const queries = Array.isArray(intent.queries) && intent.queries.length ? intent.queries : [intent.searchQuery];
+  return queries.slice(0, searchDiscovery.MAX_QUERY_FAMILIES).map(function(q) { return { key: 'q:' + q, mode: 'text', query: q }; });
+}
+
+function discoverySchedule(search) {
+  return searchDiscovery.planSchedule(search.limit, searchFamilies(search.intent).length);
+}
+
+// Adds new places to the pool. A place that obviously contradicts an exclusion (by name or specific type)
+// or a sit-down request (inside a food court) is left out; Place IDs already pooled only gain evidence.
+function poolDiscovered(demo, search, merchants, extra) {
+  const state = search.state;
+  const byPlace = new Map(demo.nearbyMerchants.map(function(m) { return [m.providerPlaceId, m]; }));
+  let added = 0;
+  merchants.forEach(function(m) {
+    if (search.intent.venue === 'restaurant' && searchDiscovery.containedInFoodCourt(m)) return;
+    if (searchDiscovery.exclusionConflict(m, search.intent.exclusions)) {
+      if (!byPlace.has(m.providerPlaceId)) { state.excludedIds = (state.excludedIds || []).concat([m.providerPlaceId]).slice(-60); }
+      return;
+    }
+    const existing = byPlace.get(m.providerPlaceId);
+    if (existing) {
+      if (extra) Object.assign(existing, extra);
+      if (existing.relevanceEvidence === 'search-only' && m.relevanceEvidence !== 'search-only') existing.relevanceEvidence = m.relevanceEvidence;
+      return;
+    }
+    const stored = Object.assign(stripOriginFields(m), extra || {});
+    registerDemoMerchant(stored);
+    demo.nearbyMerchants.push(stored);
+    byPlace.set(stored.providerPlaceId, stored);
+    added += 1;
+  });
+  state.excludedCount = new Set(state.excludedIds || []).size;
+  return added;
+}
+
+// One round = every query family that has not yet searched this far, in parallel, at the same radius, so the
+// nearest result is chosen across all families. Requests that were sent count against the cycle's budget
+// whether they succeed or fail; a call skipped for the deadline was never sent and does not. The budget lives
+// in the search state, so continuation ("Next closest") can never renew it.
 async function advanceDiscovery(demo, search, origin, needed, limits) {
   const state = search.state;
+  state.familyRadius = state.familyRadius || {};
+  state.failedRequests = state.failedRequests || 0;
   demo.nearbySource = 'google';
+  const families = searchFamilies(search.intent);
+  const schedule = discoverySchedule(search);
   let requests = 0;
-  const rungs = searchDiscovery.planRungs(search.limit);
-  for (let i = 0; i < rungs.length; i++) {
-    const rung = rungs[i];
+  let rounds = 0;
+  for (let i = 0; i < schedule.length; i++) {
+    const rung = schedule[i];
     if (state.rungsDone.indexOf(rung) !== -1) continue;
-    if (state.requestsUsed >= searchDiscovery.MAX_DISCOVERY_REQUESTS) break;
+    const due = families.filter(function(f) { return !(state.familyRadius[f.key] >= rung); });
+    // A family that failed here is not retried at the same radius when a wider round follows: it joins that round.
+    const laterRound = i < schedule.length - 1;
+    if (!due.length || (laterRound && due.length < families.length)) { state.rungsDone.push(rung); continue; }
+    const remaining = searchDiscovery.MAX_DISCOVERY_REQUESTS - state.requestsUsed;
+    if (remaining <= 0) break;
     if (liveQualifyingCount(demo, search, origin) >= needed) break;
-    if (limits && limits.maxRequests && requests >= limits.maxRequests) break;
-    state.requestsUsed += 1;
-    requests += 1;
-    const useNearby = Boolean(search.intent.unrestricted);
-    const result = await fetchGooglePlaces(useNearby ? 'nearby' : 'text', origin,
-      useNearby ? rung : search.intent.searchQuery, { radius: rung });
-    if (!result.ok) {
-      state.lastError = result.note;
-      logDiscovery('Google discovery failed at ' + rung + ' m: ' + result.note);
-      return { ok: false, note: result.note, requests: requests };
-    }
-    state.rungsDone.push(rung);
-    state.lastError = null;
-    markIntentResults(result.merchants, search.intent, search.profile, useNearby, rung);
-    const known = new Set(demo.nearbyMerchants.map(function(m) { return m.providerPlaceId; }));
-    result.merchants.forEach(function(m) {
-      if (known.has(m.providerPlaceId)) return;
-      if (search.intent.venue === 'restaurant' && searchDiscovery.containedInFoodCourt(m)) return;
-      known.add(m.providerPlaceId);
-      const stored = stripOriginFields(m);
-      registerDemoMerchant(stored);
-      demo.nearbyMerchants.push(stored);
+    if (limits && limits.maxRounds && rounds >= limits.maxRounds) break;
+    const batch = due.slice(0, remaining);
+    state.requestsUsed += batch.length;   // reserved before sending, so nothing can overshoot the cap
+    rounds += 1;
+    const results = await Promise.all(batch.map(function(f) {
+      return fetchGooglePlaces(f.mode, origin, f.mode === 'nearby' ? rung : f.query, { radius: rung });
+    }));
+    let succeeded = 0;
+    let failure = null;
+    let returned = 0;
+    results.forEach(function(result, index) {
+      const family = batch[index];
+      if (result.notSent) { state.requestsUsed -= 1; failure = failure || result.note; return; }
+      requests += 1;
+      if (!result.ok) { state.failedRequests += 1; failure = failure || result.note; return; }
+      succeeded += 1;
+      returned += result.rawCount;
+      state.familyRadius[family.key] = rung;
+      markIntentResults(result.merchants, search.intent, search.profile, family.mode === 'nearby', rung, family.query);
+      poolDiscovered(demo, search, result.merchants);
     });
-    logDiscovery('GOOGLE DISCOVERY rung ' + rung + ' m: ' + (useNearby ? 'nearby' : 'text') +
-      ', ' + result.rawCount + ' returned, pool ' + demo.nearbyMerchants.length + ', requests used ' + state.requestsUsed);
+    logDiscovery('GOOGLE DISCOVERY round ' + rung + ' m: ' + batch.length + ' ' + (batch[0].mode === 'nearby' ? 'nearby' : 'text') +
+      ' request(s), ' + succeeded + ' ok, ' + returned + ' returned, pool ' + demo.nearbyMerchants.length +
+      ', requests used ' + state.requestsUsed + '/' + searchDiscovery.MAX_DISCOVERY_REQUESTS +
+      (state.excludedCount ? ', ' + state.excludedCount + ' left out by exclusion' : ''));
+    if (!succeeded) {
+      state.lastError = failure;
+      logDiscovery('Google discovery failed at ' + rung + ' m: ' + failure);
+      return { ok: false, note: failure, requests: requests };
+    }
+    state.lastError = null;
+    if (families.every(function(f) { return state.familyRadius[f.key] >= rung; })) state.rungsDone.push(rung);
   }
+  state.rungsDone.sort(function(a, b) { return a - b; });
   return { ok: true, requests: requests };
 }
 
@@ -1853,20 +1966,20 @@ async function refineAfterRejection(demo, search, origin, feedback) {
     const refined = validateSearchIntent(content, current, false).searchQuery;
     const added = searchIntentWords(refined).filter(function(w) { return searchIntentWords(current).indexOf(w) === -1; });
     if (refined === current || !added.length || added.length > REFINEMENT_MAX_ADDED_WORDS) throw new Error('not a valid tightening');
-    const rung = Math.max.apply(null, state.rungsDone.length ? state.rungsDone : [searchDiscovery.planRungs(search.limit)[0]]);
+    if (added.some(function(w) { return (search.intent.exclusions || []).some(function(e) { return searchDiscovery.sameWord(e.term, w); }); })) {
+      throw new Error('tightening adds an excluded word');
+    }
+    // The one refinement request has its own allowance, separate from the discovery budget, and is spent once.
+    state.refinementRequests = state.refinementRequests || 0;
+    if (state.refinementRequests >= searchDiscovery.REFINEMENT_REQUESTS) throw new Error('refinement budget used');
+    const rung = Math.max.apply(null, Object.keys(state.familyRadius || {}).map(function(k) { return state.familyRadius[k]; })
+      .concat(state.rungsDone).concat([discoverySchedule(search)[0]]));
+    state.refinementRequests += 1;
     const result = await fetchGooglePlaces('text', origin, refined, { radius: rung });
+    if (result.notSent) state.refinementRequests -= 1;
     if (!result.ok) throw new Error('google ' + result.note);
-    markIntentResults(result.merchants, Object.assign({}, search.intent, { searchQuery: refined }), search.profile, false, rung);
-    const byPlace = new Map(demo.nearbyMerchants.map(function(m) { return [m.providerPlaceId, m]; }));
-    result.merchants.forEach(function(m) {
-      if (search.intent.venue === 'restaurant' && searchDiscovery.containedInFoodCourt(m)) return;
-      const existing = byPlace.get(m.providerPlaceId);
-      if (existing) { existing.refinedMatch = true; return; }
-      const stored = Object.assign(stripOriginFields(m), { refinedMatch: true });
-      registerDemoMerchant(stored);
-      demo.nearbyMerchants.push(stored);
-      byPlace.set(stored.providerPlaceId, stored);
-    });
+    markIntentResults(result.merchants, Object.assign({}, search.intent, { searchQuery: refined, queries: [refined] }), search.profile, false, rung, refined);
+    poolDiscovered(demo, search, result.merchants, { refinedMatch: true });
     state.refinement.query = refined;
     logDiscovery('Refinement applied: ' + added.length + ' word(s) added, ' + result.rawCount + ' returned, pool ' + demo.nearbyMerchants.length);
   } catch (error) {
@@ -1879,7 +1992,7 @@ function canExtendDiscovery(demo, search) {
   if (!search) return false;
   const state = search.state;
   return state.requestsUsed < searchDiscovery.MAX_DISCOVERY_REQUESTS &&
-    searchDiscovery.planRungs(search.limit).some(function(rung) { return state.rungsDone.indexOf(rung) === -1; });
+    discoverySchedule(search).some(function(rung) { return state.rungsDone.indexOf(rung) === -1; });
 }
 
 // Programmatic one-shot discovery (kept for callers and tests that want a merchant list): no origin,
@@ -2450,7 +2563,9 @@ function applyDeterministicRejectionConstraint(eligible, lastFeedback, pool) {
 // (rejectedMerchantIds). Beyond that the qualifying pool is only RE-ORDERED, never widened or narrowed:
 //   not-in-mood   a place of a different, known specific Google type comes first (same-type places go last)
 //   ate-recently  broad search ("Anything"): same as above; dish/mood search: no change, the food is kept
-//   not-relevant  relevance tightening: refined-query results, then stronger relevance evidence, first
+//   not-relevant  relevance tightening changes ELIGIBILITY only: when the pool holds refined-query results (or,
+//                 without a refinement, places with name/type evidence), only those stay eligible for this cycle.
+//                 It never re-orders: a farther tightened place is never placed ahead of a nearer eligible one.
 //   prefer-other  nothing - plain closest-first among everything that still qualifies
 // Within each group the order is always closest-first (straight-line metres, then Place ID).
 // A "specific type" is Google's own primaryType when it is not a generic marker; unknown never counts as a match.
@@ -2460,7 +2575,21 @@ function specificPlaceType(merchant) {
   return typeof type === 'string' && type && !searchDiscovery.GENERIC_TYPES.has(type) ? type : null;
 }
 
-const RELEVANCE_TIER = { type: 0, name: 1, 'search-only': 2 };
+// Which places tightening keeps, decided from the WHOLE pool (shown and rejected places included), so the
+// rule cannot quietly loosen as the tightened places are used up: 'refined', 'evidence' or null (no change).
+function tightenedSet(pool, context) {
+  const ctx = context || {};
+  if (!ctx.tighten) return null;
+  if (ctx.refined && pool.some(function(m) { return m.refinedMatch; })) return 'refined';
+  if (pool.some(function(m) { return m.relevanceEvidence === 'type' || m.relevanceEvidence === 'name'; })) return 'evidence';
+  return null;
+}
+
+function keptByTightening(merchant, set) {
+  if (set === 'refined') return Boolean(merchant.refinedMatch);
+  if (set === 'evidence') return merchant.relevanceEvidence === 'type' || merchant.relevanceEvidence === 'name';
+  return true;
+}
 
 function orderLiveCandidates(candidates, feedback, context) {
   const ctx = context || {};
@@ -2468,14 +2597,10 @@ function orderLiveCandidates(candidates, feedback, context) {
   const rejectedType = feedback && typeof feedback.specificType === 'string' ? feedback.specificType : null;
   const demoteSameType = Boolean(rejectedType) && (reason === 'not-in-mood' || (reason === 'ate-recently' && ctx.broad === true) ||
     (reason === 'not-relevant' && feedback.relevanceEvidence === 'search-only'));
-  const tier = function(m) {
-    if (!ctx.tighten) return 0;
-    if (ctx.refined) return m.refinedMatch ? 0 : 1;
-    return RELEVANCE_TIER[m.relevanceEvidence] === undefined ? 2 : RELEVANCE_TIER[m.relevanceEvidence];
-  };
+  const kept = candidates.filter(function(m) { return keptByTightening(m, ctx.tightenSet || null); });
   const demoted = function(m) { return demoteSameType && specificPlaceType(m) === rejectedType; };
-  const list = candidates.slice().sort(function(a, b) {
-    return tier(a) - tier(b) || Number(demoted(a)) - Number(demoted(b)) || searchDiscovery.compareByDistance(a, b);
+  const list = kept.sort(function(a, b) {
+    return Number(demoted(a)) - Number(demoted(b)) || searchDiscovery.compareByDistance(a, b);
   });
   return { list: list, topDemoted: list.length > 0 && demoted(list[0]) };
 }
@@ -2628,7 +2753,7 @@ async function getSmartRecommendation(profile, nearbyMerchants, rejectedMerchant
   // exercised with live-shaped fixtures; no route ever sets it.
   if ((options && options.deterministic) || (!(options && options.useRanker) && candidates.every(isLiveMerchant))) {
     const ordered = orderLiveCandidates(candidates, lastFeedback, options && options.rejectionContext);
-    const nearest = ordered.list[0];
+    const nearest = ordered.list[0] || null;
     logDiscovery('Selection source: DISTANCE -> selected' + (lastFeedback ? ' (after ' + lastFeedback.reason + ')' : ''));
     return { merchant: nearest, reason: null, relevance: null, selectionSource: 'DISTANCE', noCloserMatch: false, topDemoted: ordered.topDemoted };
   }
@@ -3053,6 +3178,18 @@ function getResearchDietaryTagLabel(merchant, profile) {
   return null;
 }
 
+// "Looking for: light but filling meal · avoiding sushi · Edit": how the request was understood, shown for a
+// typed craving or a food chip (live search or the automatic fictional fallback that kept its constraints).
+function lookingForLine(demo) {
+  const intent = demo.searchState && demo.searchState.intent;
+  const source = intent || (demo.autoFallback && demo.autoFallback.label !== undefined ? demo.autoFallback : null);
+  if (!source) return null;
+  const exclusions = source.exclusions || [];
+  if (!isSpecificCraving(demo.profile.craving) && !isActiveMood(demo.profile.moodCuisine) && !exclusions.length) return null;
+  const label = source.label || describeFoodInput(demo.profile) || 'any food nearby';
+  return { label: label, avoiding: exclusionLabel(exclusions) };
+}
+
 function matchView(demo, recommendation, extras) {
   const context = extras || {};
   const accuracy = Number.isFinite(context.accuracyMetres) ? context.accuracyMetres : null;
@@ -3071,6 +3208,7 @@ function matchView(demo, recommendation, extras) {
       closest: (demo.rejectedMerchantIds || []).length ? 'Next closest matching result found' : 'Closest matching result found',
       foundFor: describeFoodInput(demo.profile) || 'nearby food'
     } : null,
+    lookingFor: recommendation ? lookingForLine(demo) : null,
     accuracyNote: accuracy !== null && accuracy > 100 ? 'Location accuracy about ' + Math.round(accuracy) + ' m, so distances are approximate.' : null,
     campaign: recommendation ? findCampaignForMerchant(recommendation, demo) : null,
     matchReasons: recommendation ? getMatchReasons(demo.profile, recommendation, demo.recommendationFeedback,
@@ -3493,8 +3631,16 @@ function skipCloserFlag(demo) { return Boolean(demo.matchContinuation && demo.ma
 
 // Fictional merchants are evaluated in a separate pool and only adopted when one actually satisfies the
 // diet, budget and rejection history. Live and fictional pools are never mixed.
-async function tryAutoDemoFallback(demo, origin, profile, reason) {
-  const curated = copyObjects(fallbackMerchants);
+// Curated demo merchants that keep this search's exclusions (by their own name, category and featured item).
+function curatedPoolFor(exclusions) {
+  return copyObjects(fallbackMerchants).filter(function(m) { return !searchDiscovery.exclusionConflict(m, exclusions); });
+}
+
+// The fictional fallback keeps the search's constraints: the interpreted dietary requirement and every
+// exclusion stay in force for the fallback card and for any "Next closest" inside the fallback pool.
+async function tryAutoDemoFallback(demo, origin, profile, reason, intent) {
+  const exclusions = intent && intent.exclusions || [];
+  const curated = curatedPoolFor(exclusions);
   const result = await getSmartRecommendation(profile, hydratePool(curated, origin), demo.rejectedMerchantIds,
     demo.recommendationFeedback, demo, demo.shownMerchantIds, { skipTooFar: true, deterministic: true, allowRecycle: !demo.matchContinuation });
   if (!result.merchant) return null;
@@ -3502,7 +3648,8 @@ async function tryAutoDemoFallback(demo, origin, profile, reason) {
   demo.nearbySource = 'local-fallback';
   demo.nearbyDemoFallback = true;
   demo.searchState = null;
-  demo.autoFallback = { reason: reason };
+  demo.autoFallback = { reason: reason, exclusions: exclusions, dietary: profile.dietaryPreference,
+    label: intent && intent.label || null };
   return result;
 }
 
@@ -3608,10 +3755,13 @@ app.post('/smart-match/result', async function(req, res) {
           return renderMatchEmpty(demo, res, { providerUnavailable: true, offerDemo: true, locationNotice: usingDemoLocation });
         }
         if (!live) {
+          const kept = demo.autoFallback || null;
           if (!demo.nearbyMerchants.length || demo.nearbySource !== 'local-fallback') {
-            demo.nearbyMerchants = copyObjects(fallbackMerchants);
+            demo.nearbyMerchants = curatedPoolFor(kept && kept.exclusions);
             demo.nearbySource = 'local-fallback';
           }
+          // Inside an automatic fallback the original search's requirements still hold.
+          if (kept && isActiveRestriction(kept.dietary)) matchProfile = Object.assign({}, demo.profile, { dietaryPreference: kept.dietary });
           demo.nearbyDemoFallback = true;
         } else {
           search = await prepareSearch(demo, { continueAnyway: bodyFlag(body.continueAnyway) });
@@ -3640,6 +3790,8 @@ app.post('/smart-match/result', async function(req, res) {
           const rejectionContext = search ? { broad: Boolean(search.intent.unrestricted), tighten: Boolean(search.state.tighten),
             refined: Boolean(search.state.refinement && search.state.refinement.query) } : null;
           const recommend = function(options) {
+            // Re-read for every attempt: a discovery round in between can add tightened places to the pool.
+            if (rejectionContext) rejectionContext.tightenSet = tightenedSet(demo.nearbyMerchants, rejectionContext);
             return getSmartRecommendation(matchProfile, hydratePool(demo.nearbyMerchants, origin),
               demo.rejectedMerchantIds, demo.recommendationFeedback, demo, demo.shownMerchantIds,
               Object.assign({ skipTooFar: skipTooFar, rejectionContext: rejectionContext }, options));
@@ -3648,7 +3800,7 @@ app.post('/smart-match/result', async function(req, res) {
           recommendation = result.merchant;
           // The nearest candidate repeats the rejected place's narrow type: look once further (within the ladder's limit).
           if (recommendation && result.topDemoted && search && canExtendDiscovery(demo, search)) {
-            const outcome = await advanceDiscovery(demo, search, origin, Infinity, { maxRequests: 1 });
+            const outcome = await advanceDiscovery(demo, search, origin, Infinity, { maxRounds: 1 });
             if (outcome.ok) { result = await recommend({ allowRecycle: false, deterministic: true }); recommendation = result.merchant; }
           }
           // Next closest: the existing pool is used first; only then is the remaining request budget spent.
@@ -3676,7 +3828,7 @@ app.post('/smart-match/result', async function(req, res) {
               searchDiagnostics(demo, search, origin));
             const fb = await tryAutoDemoFallback(demo, origin, matchProfile, discoveryError ?
               describeDiscoveryFailure(search.state && search.state.lastError) :
-              'Google returned no places that qualify for this search within your distance and filters.');
+              'Google returned no places that qualify for this search within your distance and filters.', search.intent);
             if (fb) { result = fb; recommendation = fb.merchant; discoveryError = false; }
           }
         }
@@ -3699,7 +3851,8 @@ app.post('/smart-match/result', async function(req, res) {
           const state = search && search.state;
           
           const skipCloser = Boolean(demo.matchContinuation && demo.matchContinuation.skipCloser);
-          const searched = state ? Math.max.apply(null, state.rungsDone.concat([0])) : 0;
+          const searched = state ? Math.max.apply(null, state.rungsDone.concat(Object.keys(state.familyRadius || {})
+            .map(function(k) { return state.familyRadius[k]; })).concat([0])) : 0;
           const limitMetres = profileDistanceLimit(demo.profile);
           emptyState = {
             continuationExhausted: Boolean(demo.matchContinuation),
@@ -3713,9 +3866,10 @@ app.post('/smart-match/result', async function(req, res) {
             canBroaden: isSpecificCraving(demo.profile.craving),
             foodSummary: describeFoodInput(demo.profile),
             // Accurate metadata, and never a claim of completeness: Google returns at most 20 places per request.
+            // What was asked, never what exists: a radius searched is not proof of coverage.
             searchNote: state && state.requestsUsed
-              ? 'Searched up to ' + searched.toLocaleString('en-US') + ' m so far (' + state.requestsUsed + ' of ' +
-                searchDiscovery.MAX_DISCOVERY_REQUESTS + ' Google requests used). ' +
+              ? 'Asked Google up to ' + searched.toLocaleString('en-US') + ' m (' + state.requestsUsed + ' request' +
+                (state.requestsUsed === 1 ? '' : 's') + '). ' +
                 (searched < limitMetres ? 'Your distance limit allows up to ' + limitMetres.toLocaleString('en-US') + ' m. ' : '') +
                 'Google returns at most 20 places per request, so this is not a complete list.' : null
           };
@@ -4308,6 +4462,7 @@ app.post('/profile', function(req, res) {
     else maxDistanceMetres = Math.min(searchDiscovery.MAX_DISTANCE_METRES, minutes * WALKING_METRES_PER_MINUTE);
   }
   if (invalid) return res.redirect('/home?error=invalid');
+  const previousSignature = searchSignature(saved);
   // Only fields this submission actually carried are replaced; the rest keep their saved values.
   demo.profile = { dietaryPreference: dietary, moodCuisine: mood,
     craving: hasField(req.body, 'craving') ? sanitizeCraving(req.body.craving) : saved.craving,
@@ -4323,6 +4478,9 @@ app.post('/profile', function(req, res) {
   demo.nearbyMerchants = [];
   demo.searchState = null;
   demo.nearbyRefreshAttempted = false;
+  // A changed search is a new request: it is interpreted and tried live again, so an automatic fictional
+  // fallback never carries the previous search's constraints (or misses the new ones).
+  if (demo.autoFallback && searchSignature(demo.profile) !== previousSignature) demo.autoFallback = null;
   resetMatchContinuation(demo);
   res.redirect('/home?matching=again');
 });

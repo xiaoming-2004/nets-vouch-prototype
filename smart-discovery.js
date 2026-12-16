@@ -5,7 +5,11 @@
 const MAX_DISTANCE_METRES = 10000;
 const MIN_DISTANCE_METRES = 100;
 const DISCOVERY_RUNGS = [1000, 3000, 10000];
-const MAX_DISCOVERY_REQUESTS = 3;
+// Google discovery requests per search cycle, across every query family and continuation. Failed calls
+// count too. The one refinement request after "Doesn't match my request" is separate (REFINEMENT_REQUESTS).
+const MAX_DISCOVERY_REQUESTS = 6;
+const REFINEMENT_REQUESTS = 1;
+const MAX_QUERY_FAMILIES = 3;
 const MIN_QUALIFYING_CANDIDATES = 2;
 
 // Search rungs capped by the user's explicit limit. Automatic mode (limit = 10,000 m) uses the full
@@ -13,6 +17,18 @@ const MIN_QUALIFYING_CANDIDATES = 2;
 function planRungs(limitMetres) {
   const limit = Math.min(MAX_DISTANCE_METRES, Math.max(MIN_DISTANCE_METRES, Number(limitMetres) || MAX_DISTANCE_METRES));
   return DISCOVERY_RUNGS.filter(function(rung) { return rung < limit; }).concat([limit]);
+}
+
+// The rounds of one search cycle. Every round asks each query family once, at the same radius, so the
+// whole schedule always fits MAX_DISCOVERY_REQUESTS and always ends at the selected maximum:
+//   1 or 2 families  -> every rung (1 km, 3 km, 10 km: 3 or 6 requests)
+//   3 families       -> the first rung, then straight to the maximum (2 rounds x 3 = 6 requests)
+// An explicit smaller limit shortens the ladder the same way (800 m -> one round at 800 m).
+function planSchedule(limitMetres, familyCount) {
+  const rungs = planRungs(limitMetres);
+  const families = Math.max(1, Math.min(MAX_QUERY_FAMILIES, Number(familyCount) || 1));
+  if (rungs.length * families <= MAX_DISCOVERY_REQUESTS) return rungs;
+  return rungs.length > 1 ? [rungs[0], rungs[rungs.length - 1]] : rungs;
 }
 
 // Metre limit for a saved profile. `maxDistanceMetres` is authoritative (null = automatic); a legacy
@@ -210,14 +226,276 @@ function relevanceEvidence(merchant, intent) {
   const wanted = (intent.cuisineTypes || []).filter(function(type) { return !GENERIC_TYPES.has(type); });
   if (wanted.some(function(type) { return types.has(type); })) return 'type';
   const name = String(merchant.merchantName || '').toLowerCase();
-  const words = queryContentWords(intent.searchQuery);
+  const queries = Array.isArray(intent.queries) && intent.queries.length ? intent.queries : [intent.searchQuery];
+  const words = queryContentWords(queries.join(' '));
   if (words.some(function(word) { return name.indexOf(word) !== -1; })) return 'name';
   return 'search-only';
 }
 
+// ---------------------------------------------------------------------------
+// Exclusions ("anything except sushi", "noodles, not spicy", "no mushrooms"). Detected deterministically, so
+// they hold whether or not the interpretation model answers. A place's name and Google's own specific type
+// can show an OBVIOUS contradiction (a sushi restaurant); neither can confirm a menu, so nothing here ever
+// claims a place is free of something.
+// ---------------------------------------------------------------------------
+const EXCLUSION_LEAD = /\b(anything but|anything except|everything but|except(?: for)?|excluding|without|nothing|avoid(?:ing)?|minus|no|not|don'?t want|dont want|do not want|allerg(?:ic|y) to|can'?t eat|cannot eat|can not eat|can'?t have|cannot have|must not have|intolerant to)\s+/gi;
+const STRICT_LEAD = /^(?:allerg|can|cannot|must|intolerant)/i;
+const EXCLUSION_SKIP = new Set(['too', 'so', 'very', 'any', 'the', 'a', 'an', 'more', 'much', 'really', 'overly', 'super', 'with', 'eating']);
+const EXCLUSION_STOP = new Set(['and', 'but', 'please', 'pls', 'plz', 'thanks', 'thank', 'today', 'tonight', 'for', 'in', 'at', 'near', 'nearby',
+  'though', 'thx', 'if', 'because', 'since', 'then', 'also', 'just', 'lunch', 'dinner', 'breakfast', 'supper']);
+const EXCLUSION_LIST_JOINERS = new Set(['or', 'nor']);
+// Words after a negator that do not name a food or quality ("not what I had yesterday"): left unresolved.
+const EXCLUSION_UNPARSEABLE = new Set(['what', 'that', 'this', 'which', 'i', 'it', 'like', 'something', 'anything', 'sure', 'sure,', 'one', 'ones',
+  'same', 'again', 'there', 'here', 'yet', 'now', 'really', 'me', 'my', 'we', 'you', 'feeling', 'hungry', 'idea', 'clue', 'preference', 'preferences']);
+const DIET_OR_PRICE_WORD = /^(?:halal|muslim|vegan|vegetarian|veggie|meatless|plant|dietary|diet|restrictions?|requirements?|limits?|budget|price)$/;
+
+function plainWords(text) {
+  return String(text || '').toLowerCase().split(/[^\p{L}\p{N}'-]+/u).map(function(w) { return w.replace(/^['-]+|['-]+$/g, ''); }).filter(Boolean);
+}
+
+function singular(word) {
+  const w = String(word || '').toLowerCase();
+  if (w.length > 4 && /ies$/.test(w)) return w.slice(0, -3) + 'y';
+  if (w.length > 4 && /(?:ches|shes|xes|ses|oes)$/.test(w)) return w.slice(0, -2);
+  if (w.length > 3 && /s$/.test(w) && !/ss$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+// Returns { exclusions: [{ term, strict }], unparsed: [phrase], spans: [[start, end]] } for `text`
+// (already lower-cased; negated dietary words and "no restrictions" were removed by detectConstraints).
+function detectExclusions(text) {
+  const source = String(text || '').toLowerCase();
+  const result = { exclusions: [], unparsed: [], spans: [] };
+  const seen = new Set();
+  EXCLUSION_LEAD.lastIndex = 0;
+  let match;
+  while ((match = EXCLUSION_LEAD.exec(source))) {
+    const lead = match[1];
+    const strict = STRICT_LEAD.test(lead);
+    const restStart = match.index + match[0].length;
+    const tail = source.slice(restStart);
+    const boundary = tail.search(/[,.;!?()]|\b(?:and|but)\b/);
+    const segment = (boundary === -1 ? tail : tail.slice(0, boundary));
+    const tokens = segment.split(/\s+/).filter(Boolean);
+    let consumed = 0;
+    const terms = [];
+    let current = [];
+    let unparseable = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const raw = tokens[i];
+      const token = raw.replace(/[^\p{L}\p{N}'-]+/gu, '');
+      if (!token) { consumed = i + 1; continue; }
+      if (current.length === 0 && terms.length === 0 && EXCLUSION_SKIP.has(token)) { consumed = i + 1; continue; }
+      if (EXCLUSION_STOP.has(token)) break;
+      if (EXCLUSION_LIST_JOINERS.has(token)) { if (current.length) { terms.push(current); current = []; } consumed = i + 1; continue; }
+      if (current.length === 0 && terms.length === 0 && EXCLUSION_UNPARSEABLE.has(token)) { unparseable = true; break; }
+      if (current.length >= 2) break;
+      current.push(token);
+      consumed = i + 1;
+    }
+    if (current.length) terms.push(current);
+    // Leave dietary words, prices and pure negators to the checks that own them.
+    const usable = terms.map(function(words) { return words.filter(function(w) { return !DIET_OR_PRICE_WORD.test(w); }); })
+      .filter(function(words) { return words.length && words.every(function(w) { return /\p{L}/u.test(w); }); });
+    if (unparseable || !usable.length) {
+      if (unparseable || terms.length) result.unparsed.push((lead + ' ' + segment).trim());
+      continue;
+    }
+    const end = restStart + tokens.slice(0, consumed).join(' ').length + (segment.length - segment.trimStart().length);
+    result.spans.push([match.index, Math.max(end, restStart)]);
+    usable.slice(0, 3).forEach(function(words) {
+      const term = words.join(' ');
+      if (seen.has(term)) return;
+      seen.add(term);
+      result.exclusions.push({ term: term, strict: strict });
+    });
+    EXCLUSION_LEAD.lastIndex = Math.max(EXCLUSION_LEAD.lastIndex, end);
+  }
+  return result;
+}
+
+// The text with every recognised exclusion phrase removed (so "no mushrooms" is never searched for).
+function stripExclusions(text, spans) {
+  const source = String(text || '');
+  let out = '';
+  let last = 0;
+  (spans || []).slice().sort(function(a, b) { return a[0] - b[0]; }).forEach(function(span) {
+    if (span[0] < last) return;
+    out += source.slice(last, span[0]) + ' ';
+    last = span[1];
+  });
+  out += source.slice(last);
+  // "noodles but not spicy" -> "noodles", not "noodles but".
+  return out.replace(/\s+,/g, ',').replace(/,\s*(?:,\s*)+/g, ', ').replace(/,\s*(and|but|or)\b/gi, ' $1').replace(/\s+/g, ' ').trim()
+    .replace(/(?:[\s,]+(?:but|and|or|though|please|pls))+[\s,]*$/i, '').replace(/^(?:(?:but|and|or)[\s,]+)+/i, '')
+    .replace(/^[\s,]+|[\s,]+$/g, '').trim();
+}
+
+const TYPE_NOISE = new Set(['restaurant', 'shop', 'store', 'house', 'place', 'bar', 'food', 'stand']);
+
+// The exclusion term this place OBVIOUSLY contradicts by its name or Google's specific type, or null.
+function exclusionConflict(place, exclusions) {
+  if (!Array.isArray(exclusions) || !exclusions.length) return null;
+  // A fictional demo merchant also carries its own category, cuisine tags and featured item.
+  const nameWords = plainWords([place && place.merchantName, place && place.itemName].filter(Boolean).join(' ')).map(singular);
+  const typeWords = [];
+  ((place && place.placeTypes) || []).concat(place && place.primaryType ? [place.primaryType] : [])
+    .concat(place && typeof place.category === 'string' ? [place.category.replace(/-/g, '_')] : [])
+    .concat(Array.isArray(place && place.cuisineTags) ? place.cuisineTags.map(function(t) { return String(t).replace(/[-\s]/g, '_'); }) : [])
+    .forEach(function(type) {
+      if (typeof type !== 'string' || GENERIC_TYPES.has(type)) return;
+      type.toLowerCase().split('_').forEach(function(w) { if (w && !TYPE_NOISE.has(w)) typeWords.push(singular(w)); });
+    });
+  for (let i = 0; i < exclusions.length; i++) {
+    const words = plainWords(exclusions[i].term).filter(function(w) { return !EVIDENCE_STOP_WORDS.has(w); }).map(singular);
+    if (!words.length) continue;
+    const inName = words.every(function(w) { return nameWords.indexOf(w) !== -1; });
+    const inType = words.every(function(w) { return typeWords.indexOf(w) !== -1; });
+    if (inName || inType) return exclusions[i].term;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Structured interpretation checks. A model answer is used only when every typed food word survives:
+// each content word must appear in EVERY query (a spelling, plural or spacing variant counts as the same
+// word), or be one of several alternative dishes the queries split between, or be a declared quality that
+// every query is marked to cover, or be an exclusion. Anything else falls back to the user's own words.
+// ---------------------------------------------------------------------------
+const INTERPRETATION_FILLER = new Set(['something', 'anything', 'some', 'want', 'wanna', 'like', 'feel', 'feeling', 'craving', 'crave',
+  'please', 'pls', 'maybe', 'kind', 'kinda', 'sort', 'really', 'very', 'too', 'bit', 'little', 'not', 'but', 'and', 'quite', 'today', 'tonight',
+  'lunch', 'dinner', 'breakfast', 'supper', 'brunch', 'now', 'eat', 'eating', 'food', 'nearby', 'near', 'just', 'can', 'get', 'would', 'have',
+  'had', 'for', 'the', 'that', 'this', 'super', 'also', 'mood', 'thing', 'things', 'stuff', 'dish', 'meal', 'with', 'yet', 'though', 'still',
+  'more', 'less', 'any', 'kinds', 'option', 'options', 'place', 'spot', 'hawker', 'stall', 'restaurant', 'restaurants', 'fancy', 'upscale',
+  'court', 'kopitiam', 'coffee', 'sit', 'down', 'sit-down', 'dining', 'fine', 'date', 'night', 'cheap', 'good', 'nice', 'tasty', 'yummy']);
+const QUERY_BLOCKED_WORDS = /^(?:halal|muslim|vegan|vegetarian|veggie|kosher|healthy|healthiest|calorie|calories|kcal|low-fat|lowfat|low-calorie|nutritious|diet|dietary|keto|cheap|cheapest|best|top|rated|popular|famous)$/;
+
+function editDistance(a, b) {
+  if (a === b) return 0;
+  const m = a.length; const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  let prev = Array.from({ length: n + 1 }, function(_, j) { return j; });
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+// Same word for search purposes: identical, singular/plural, a short stem ("soupy" ~ "soup") or a close spelling.
+function sameWord(a, b) {
+  const x = singular(a); const y = singular(b);
+  if (x === y) return true;
+  const shorter = Math.min(x.length, y.length);
+  if (shorter >= 4 && (x.indexOf(y) === 0 || y.indexOf(x) === 0) && Math.abs(x.length - y.length) <= 2) return true;
+  const longer = Math.max(x.length, y.length);
+  const allowed = longer >= 7 ? 2 : longer >= 5 ? 1 : 0;
+  return allowed > 0 && editDistance(x, y) <= allowed;
+}
+
+function textHasWord(text, word) {
+  const words = plainWords(text);
+  if (words.some(function(w) { return sameWord(w, word); })) return true;
+  // "kwayteow" vs "kway teow": compare with spaces removed.
+  return word.length >= 6 && plainWords(text).join('').indexOf(singular(word)) !== -1;
+}
+
+// The typed words an interpretation has to account for.
+function interpretationWords(text) {
+  return plainWords(text).filter(function(w) {
+    return w.length > 2 && !INTERPRETATION_FILLER.has(w) && !EVIDENCE_STOP_WORDS.has(w) && !DIET_OR_PRICE_WORD.test(w) && /\p{L}/u.test(w);
+  });
+}
+
+function cleanList(value, max, maxChars) {
+  return Array.isArray(value) ? value.filter(function(v) { return typeof v === 'string'; })
+    .map(function(v) { return v.replace(/\s+/g, ' ').trim().toLowerCase(); })
+    .filter(function(v) { return v && v.length <= maxChars && !/[<>\r\n@#&]/.test(v); }).slice(0, max) : [];
+}
+
+// parsed: the model's JSON. ctx: { text (typed words without exclusion phrases), exclusions, moodTerm }.
+// Returns { queries, dishes, qualities, label, exclusions, clarify } or throws.
+function validateStructuredIntent(parsed, ctx) {
+  const dishes = cleanList(parsed.dishes, 3, 40);
+  const qualities = cleanList(parsed.qualities, 4, 24);
+  const exclusionTerms = (ctx.exclusions || []).map(function(e) { return e.term; });
+  // Model-reported exclusions are kept only when the user actually typed them.
+  const modelExclusions = (Array.isArray(parsed.exclusions) ? parsed.exclusions : []).map(function(e) {
+    return typeof e === 'string' ? e : e && typeof e.term === 'string' ? e.term : '';
+  }).map(function(t) { return t.replace(/\s+/g, ' ').trim().toLowerCase(); })
+    .filter(function(t) { return t && t.length <= 30 && plainWords(t).length <= 3 && exclusionTerms.indexOf(t) === -1 &&
+      plainWords(t).every(function(w) { return textHasWord(ctx.rawText || '', w); }); }).slice(0, 3);
+  const allExclusions = exclusionTerms.concat(modelExclusions);
+  let rawQueries = Array.isArray(parsed.queries) ? parsed.queries : (typeof parsed.searchQuery === 'string' && parsed.searchQuery.trim() ? [parsed.searchQuery] : []);
+  const queries = [];
+  rawQueries.slice(0, MAX_QUERY_FAMILIES + 2).forEach(function(entry) {
+    const text = typeof entry === 'string' ? entry : entry && typeof entry.q === 'string' ? entry.q : '';
+    const q = text.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!q) return;
+    const covers = entry && typeof entry === 'object' ? cleanList(entry.covers, 6, 24) : [];
+    if (queries.some(function(x) { return x.q === q; })) return;
+    queries.push({ q: q, covers: covers });
+  });
+  queries.forEach(function(entry) {
+    const words = plainWords(entry.q);
+    if (!words.length || words.length > 6 || entry.q.length > 60) throw new Error('query shape');
+    if (words.some(function(w) { return QUERY_BLOCKED_WORDS.test(w); })) throw new Error('diet, health or quality word in query');
+    allExclusions.forEach(function(term) {
+      const termWords = plainWords(term).filter(function(w) { return !EVIDENCE_STOP_WORDS.has(w); });
+      if (termWords.length && termWords.every(function(w) { return textHasWord(entry.q, w); })) throw new Error('query contains an exclusion');
+    });
+  });
+  let clarify = null;
+  if (parsed.clarify && typeof parsed.clarify === 'object' && typeof parsed.clarify.question === 'string') {
+    const question = parsed.clarify.question.replace(/\s+/g, ' ').trim();
+    const options = cleanList(parsed.clarify.options, 3, 40);
+    if (question && question.length <= 120 && !/[<>\r\n]/.test(question) && options.length >= 2) clarify = { question: question, options: options };
+  }
+  if (!queries.length) {
+    if (clarify) return { queries: [], dishes: dishes, qualities: qualities, label: '', exclusions: modelExclusions, clarify: clarify };
+    throw new Error('no query');
+  }
+  // One specific dish is one search; alternatives ("ramen or pho") get one search each.
+  let chosen = queries.slice(0, MAX_QUERY_FAMILIES);
+  if (dishes.length === 1 && !qualities.length) chosen = chosen.slice(0, 1);
+  const alternatives = dishes.length >= 2;
+  if (alternatives) {
+    chosen.forEach(function(entry) {
+      if (!dishes.some(function(d) { return interpretationWords(d).every(function(w) { return textHasWord(entry.q, w); }); })) throw new Error('query matches none of the dishes');
+    });
+  }
+  // Mixed qualities: every query must stand for the whole combination, not one side of it.
+  if (qualities.length) {
+    chosen.forEach(function(entry) {
+      if (!qualities.every(function(quality) { return entry.covers.indexOf(quality) !== -1 || textHasWord(entry.q, quality); })) throw new Error('query covers only part of the request');
+    });
+  }
+  const accountedByQuality = function(word) {
+    return qualities.some(function(quality) { return plainWords(quality).some(function(w) { return sameWord(w, word); }); });
+  };
+  const accountedByDish = function(word) {
+    return alternatives && dishes.some(function(d) { return plainWords(d).some(function(w) { return sameWord(w, word); }); }) &&
+      chosen.some(function(entry) { return textHasWord(entry.q, word); });
+  };
+  interpretationWords(ctx.text).forEach(function(word) {
+    if (chosen.every(function(entry) { return textHasWord(entry.q, word); })) return;
+    if (accountedByDish(word) || accountedByQuality(word)) return;
+    throw new Error('typed word not preserved');
+  });
+  // The food chip is a broad category ("Bread"), so a combined query may express it ("chicken sandwich").
+  const label = typeof parsed.label === 'string' ? parsed.label.replace(/\s+/g, ' ').trim().toLowerCase() : '';
+  return { queries: chosen.map(function(e) { return e.q; }), dishes: dishes, qualities: qualities,
+    label: label && label.length <= 40 && !/[<>\r\n@#&]/.test(label) && !plainWords(label).some(function(w) { return QUERY_BLOCKED_WORDS.test(w) && !textHasWord(ctx.rawText || '', w); }) ? label : '',
+    exclusions: modelExclusions, clarify: clarify };
+}
+
 module.exports = {
-  MAX_DISTANCE_METRES, MIN_DISTANCE_METRES, DISCOVERY_RUNGS, MAX_DISCOVERY_REQUESTS, MIN_QUALIFYING_CANDIDATES,
-  planRungs, distanceLimitMetres, hasExplicitDistanceLimit, straightLineMetres, distanceLabel, boundingRectangle,
+  MAX_DISTANCE_METRES, MIN_DISTANCE_METRES, DISCOVERY_RUNGS, MAX_DISCOVERY_REQUESTS, REFINEMENT_REQUESTS, MAX_QUERY_FAMILIES,
+  MIN_QUALIFYING_CANDIDATES, planRungs, planSchedule, distanceLimitMetres, hasExplicitDistanceLimit, straightLineMetres, distanceLabel, boundingRectangle,
   compareByDistance, detectConstraints, findPriceLimits, stripPriceLimits, detectVenuePreference, buildDeterministicIntent, venueEvidence,
-  containedInFoodCourt, relevanceEvidence, queryContentWords, UNRESTRICTED_PATTERN, GENERIC_TYPES
+  containedInFoodCourt, relevanceEvidence, queryContentWords, UNRESTRICTED_PATTERN, GENERIC_TYPES,
+  detectExclusions, stripExclusions, exclusionConflict, validateStructuredIntent, sameWord, interpretationWords
 };

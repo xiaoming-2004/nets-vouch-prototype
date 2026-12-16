@@ -3,7 +3,9 @@
 <% if (clarification) { %>
 <h2>Let’s clarify your request</h2>
 <p><%= clarification.message %></p>
-<% if (clarification.canContinue) { %><button class="button" type="button" data-continue-anyway>Continue without checking</button><% } %>
+<% if (clarification.options && clarification.options.length) { %><div class="clarify-options"><% clarification.options.forEach(function(option) { %><form method="POST" action="/profile"><input type="hidden" name="craving" value="<%= option %>"><button class="clarify-option" type="submit"><%= option %></button></form><% }); %></div>
+<% if (clarification.canContinue) { %><button class="text-button" type="button" data-continue-anyway>Search as typed</button><% } %>
+<% } else if (clarification.canContinue) { %><button class="button" type="button" data-continue-anyway>Continue without checking</button><% } %>
 <% } else if (serverError) { %>
 <h2>Something went wrong on our side.</h2>
 <p>Your match could not be completed, and nothing has been substituted. Try again, or use the demo location or the fictional demo merchants.</p>

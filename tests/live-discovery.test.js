@@ -334,7 +334,8 @@ test('EVIDENCE 1: a generic type never confirms a dish; a specific type is repor
   const v = await started({ craving: 'ramen' });
   const first = await v.result();
   assert.equal(cardId(first.html), 'google-generic');
-  assert.match(first.html, /Closest match for your “ramen” search/);
+  assert.match(first.html, /Closest matching result found/);
+  assert.match(first.html, /Looking for: <strong>ramen<\/strong>/);
   assert.ok(!/serves ramen|ramen restaurant<\/h2>/i.test(first.html.split('result-why')[0]), 'a generic type never confirms the dish');
   await v.request('/recommendation/reject', { merchantId: 'google-generic', reason: 'not-in-mood' });
   const second = await v.result({ fresh: false });
@@ -409,9 +410,10 @@ test('INTENT 7: provider failure with an unresolved negation returns a recoverab
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   process.env.GROQ_API_KEY = 'g';
   const calls = installGoogle([place('a', 'A', 100)], { groq: 'fail' });
-  const v = await started({ craving: 'no mushrooms please' });
+  // "not what I had yesterday" names no food, so the negation cannot be kept as an exclusion.
+  const v = await started({ craving: 'noodles, not what I had yesterday' });
   const card = await v.result();
-  assert.equal(calls.requests.length, 0, 'no search for the literal words "no mushrooms"');
+  assert.equal(calls.requests.length, 0, 'no search that silently drops the negation');
   assert.match(card.html, /Let’s clarify your request/);
   assert.match(card.html, /name="craving"/, 'the craving can be edited right there');
 });
@@ -1341,7 +1343,7 @@ test('CLOSER 1: "Too far" on the nearest place says so honestly, keeps every set
   assert.match(dead.html, /does not mean there is no other food nearby/);
   assert.match(dead.html, /Show other nearby options/);
   assert.match(dead.html, /Edit distance/);
-  assert.match(dead.html, /Searched up to 1,000 m so far \(1 of 3 Google requests used\)\. Your distance limit allows up to 10,000 m\./);
+  assert.match(dead.html, /Asked Google up to 1,000 m \(1 request\)\. Your distance limit allows up to 10,000 m\./);
   assert.ok(!/craving and mood/.test(dead.html), 'Anything never mentions a craving or mood');
   assert.equal(calls.requests.length, 1, 'a closer-only search spends no request on farther rungs');
   const profile = (await v.demo()).profile;
@@ -1403,7 +1405,7 @@ test('CLOSER 4: other rejection reasons use the remaining pool, then expand towa
   assert.deepEqual(nearbyRadii(calls), [1000, 3000, 10000], 'pool exhausted -> next rung, then the last, within 3 requests');
   assert.equal(cardId(html), null);
   assert.match(html, /No more nearby places found within your filters so far\./);
-  assert.match(html, /Searched up to 10,000 m so far \(3 of 3 Google requests used\)\./);
+  assert.match(html, /Asked Google up to 10,000 m \(3 requests\)\./);
   assert.match(html, /not a complete list/);
   assert.ok(!/craving and mood/.test(html));
   const demo = await v.demo();
@@ -1440,7 +1442,8 @@ test('DISH 1: a typed dish makes one interpretation call and a Text Search only 
   assert.equal(calls.requests[0].body.textQuery, 'char siew rice', 'the specific dish is preserved');
   assert.equal(cardId(card.html), 'google-rd', 'a generic business name survives a relevant Google dish search');
   assert.match(card.html, /Closest /);
-  assert.match(card.html, /Closest match for your “char siew rice” search/);
+  assert.match(card.html, /Closest matching result found/);
+  assert.match(card.html, /Looking for: <strong>char siew rice<\/strong>/);
   assert.ok(!/Menu availability unconfirmed/.test(card.html), 'no menu disclaimer in the reason');
   assert.ok(!/serves char siew|menu confirmed/i.test(card.html), 'no dish is invented');
 });
@@ -1466,7 +1469,8 @@ test('DISH 3: Anything works without any model call and says what it found', asy
   const card = await (await started()).result();
   assert.equal(calls.groq.length, 0);
   assert.match(card.html, /Closest /);
-  assert.match(card.html, /Closest food option \u2014 a /);
+  assert.match(card.html, /Closest matching result found \u2014 a /);
+  assert.ok(!/data-looking-for/.test(card.html), 'no Looking for line when nothing was typed or chosen');
 });
 
 test('DISH 4: if the model is unavailable the dish and a dietary requirement are still preserved', async function() {
@@ -1560,7 +1564,7 @@ test('DIAG 1: development diagnostics carry counts only - no coordinates, typed 
   const log = lines.join('\n');
   assert.match(log, /Funnel: pool \d+, closedOrUnavailable \d+, rejectedOrShown \d+, distance \d+, budget \d+, dietary \d+/);
   assert.match(log, /remaining \d+/);
-  assert.match(log, /requests \d\/3/);
+  assert.match(log, /requests \d\/6/);
   assert.ok(!/char siew/i.test(log), 'raw user text and the interpreted query stay out of logs');
   assert.ok(!/secret-key-123|1\.4428|103\.785/.test(log), 'no key and no coordinates');
   assert.ok(!/Roasted Delights|Far One/.test(log), 'no provider response content');

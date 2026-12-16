@@ -358,13 +358,22 @@ document.addEventListener('toggle', function(event) {
   sheetReturnFocus = host.querySelector('summary');
   const panel = host.querySelector('.result-sheet-panel');
   if (!panel) return;
-  const first = panel.querySelector('input, select, textarea, button, a[href]');
+  // "Looking for … · Edit" opens the filters straight at the craving field.
+  const wanted = host.dataset.focusTarget ? panel.querySelector(host.dataset.focusTarget) : null;
+  delete host.dataset.focusTarget;
+  const first = wanted || panel.querySelector('input, select, textarea, button, a[href]');
   if (first) first.focus({ preventScroll: true });
+  if (wanted && wanted.select) wanted.select();
 }, true);
 
 document.addEventListener('click', function(event) {
   const target = event.target;
   if (!target.closest) return;
+  if (target.closest('[data-edit-craving]')) {
+    const host = document.getElementById('refine');
+    if (host) { host.dataset.focusTarget = 'input[name="craving"]'; host.open = true; }
+    return;
+  }
   if (target.closest('[data-sheet-backdrop], [data-sheet-close]')) {
     closeSheet(target.closest('.sheet-host'), true);
   }

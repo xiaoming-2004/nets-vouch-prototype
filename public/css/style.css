@@ -661,6 +661,19 @@ fieldset.field>legend.field-label+* { clear:both; }
 .match-map-hint svg { width:13px; height:13px; fill:none; stroke:var(--nets-red); stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
 /* "Why this match": one concise sentence, clamped to two lines. The full text is kept in the title
    attribute, so nothing is lost when the visible line is shortened. */
+/* Ambiguous request: two or three short readings to pick from. */
+.clarify-options { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin:var(--space-2) 0 var(--space-3); }
+.clarify-options form { margin:0; }
+.clarify-option { min-height:44px; padding:10px 16px; border:1px solid var(--border); border-radius:var(--r-pill); background:var(--surface); color:var(--text); font:inherit; font-size:14px; font-weight:650; cursor:pointer; }
+.clarify-option:hover { border-color:var(--nets-red); color:var(--nets-red); }
+.clarify-option:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+/* "Looking for: … · Edit": one quiet line saying how the request was understood. */
+.result-looking { display:flex; flex-wrap:wrap; align-items:center; gap:0 5px; margin:0; font-size:12px; line-height:1.4; color:var(--text-2); min-width:0; }
+.result-looking>span { min-width:0; overflow-wrap:anywhere; }
+.result-looking strong { color:var(--text); font-weight:650; }
+.result-looking .looking-note { color:var(--text-3); }
+.looking-edit { min-height:24px; padding:0 2px; border:0; background:none; color:var(--nets-red); font:inherit; font-weight:650; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+.looking-edit:focus-visible { outline:3px solid var(--focus); outline-offset:1px; border-radius:4px; }
 .result-why { display:grid; gap:1px; margin:0 0 var(--space-3); }
 /* The label line also carries the demo-location notice, so that notice needs no row of its own and
    never overlaps the map's directions control. */
