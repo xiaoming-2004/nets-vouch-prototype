@@ -3,6 +3,51 @@ function wait(milliseconds) {
   return new Promise(function(resolve) { window.setTimeout(resolve, milliseconds); });
 }
 
+(function trackVisualViewport() {
+  // Phones: an open keyboard (or collapsing toolbars) shrinks the visual viewport without resizing
+  // the layout viewport on iOS Safari and current Chrome. Expose that space to CSS so fixed sheets
+  // can stay above the keyboard and size themselves to what is actually visible. Pinch-zoom is
+  // ignored, so zooming never squashes a sheet.
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const root = document.documentElement;
+  let frame = 0;
+  function update() {
+    frame = 0;
+    if (Math.abs(viewport.scale - 1) > 0.01) return;
+    const keyboard = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+    root.style.setProperty('--vv-height', Math.round(viewport.height) + 'px');
+    root.style.setProperty('--keyboard-inset', keyboard + 'px');
+  }
+  function schedule() { if (!frame) frame = window.requestAnimationFrame(update); }
+  viewport.addEventListener('resize', schedule);
+  viewport.addEventListener('scroll', schedule);
+  update();
+})();
+
+(function keepFocusClearOfStickyBars() {
+  // Phones scroll the page under a sticky header and tab bar. Chrome honours scroll-padding when
+  // focus moves, Safari does not, so a field reached with Tab (or a keyboard's next/previous
+  // arrows) could sit hidden behind either bar. Nudge the page just enough to show it.
+  const header = document.querySelector('.app-header');
+  const nav = document.querySelector('.navigation');
+  if (!header || !nav) return;
+  document.addEventListener('focusin', function(event) {
+    const el = event.target;
+    if (!(el instanceof Element) || el.closest('.app-header, .navigation, .result-sheet, .onboard-overlay, dialog')) return;
+    if (getComputedStyle(nav).position !== 'sticky') return;
+    window.requestAnimationFrame(function() {
+      const viewport = window.visualViewport;
+      const visibleTop = Math.max(header.getBoundingClientRect().bottom, viewport ? viewport.offsetTop : 0);
+      const visibleBottom = Math.min(nav.getBoundingClientRect().top, viewport ? viewport.offsetTop + viewport.height : window.innerHeight);
+      const box = el.getBoundingClientRect();
+      const gap = 12;
+      if (box.top < visibleTop + gap) window.scrollBy(0, box.top - visibleTop - gap);
+      else if (box.bottom > visibleBottom - gap && box.height < visibleBottom - visibleTop - 2 * gap) window.scrollBy(0, box.bottom - visibleBottom + gap);
+    });
+  });
+})();
+
 (function initDemoQr() {
   // Demo scan: no camera, no permission prompt. Activating the QR submits the server-rendered
   // merchant to POST /scan, which validates it and opens the existing payment review.

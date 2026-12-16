@@ -42,11 +42,11 @@ form { margin:0; }
 .eyebrow { color:var(--text-3); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:1.1px; margin-bottom:var(--space-2); }
 
 /* ---------- Desktop stage + device ---------- */
-.stage { min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:12px 16px;
+.stage { min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:12px 16px;
   background:radial-gradient(1200px 600px at 50% -10%,#f7f9fb 0%,transparent 60%),var(--desktop-bg); }
 .stage-caption { margin:0; font-size:11px; color:#7b8794; letter-spacing:.2px; text-align:center; }
 /* iPhone 16 Pro Max: titanium band -> black bezel -> screen. Proportions follow the reference (~77.6 x 163 mm). */
-.device { position:relative; height:clamp(660px,calc(100dvh - 60px),940px); aspect-ratio:0.476; padding:3px; border-radius:15% / 7.2%;
+.device { position:relative; height:clamp(660px,calc(100vh - 60px),940px); height:clamp(660px,calc(100dvh - 60px),940px); aspect-ratio:0.476; padding:3px; border-radius:15% / 7.2%;
   background:linear-gradient(150deg,#56565c 0%,#2a2a2e 22%,#18181b 50%,#2e2e33 78%,#4b4b51 100%);
   box-shadow:0 40px 80px rgba(18,28,45,.28),0 12px 24px rgba(18,28,45,.18),inset 0 0 0 1px rgba(255,255,255,.14); }
 .device-bezel { height:100%; padding:clamp(9px,2.9%,13px); border-radius:14.4% / 6.9%; background:#050506; box-shadow:inset 0 0 0 1.5px #1c1c1f; }
@@ -93,7 +93,7 @@ form { margin:0; }
 @media (max-width:560px) {
   .stage { padding:0; gap:0; background:var(--app-bg); }
   .stage-caption,.status-bar,.home-indicator,.device-button { display:none; }
-  .device,.device-bezel { width:100%; height:100dvh; aspect-ratio:auto; padding:0; border-radius:0; background:none; box-shadow:none; }
+  .device,.device-bezel { width:100%; height:100vh; height:100dvh; aspect-ratio:auto; padding:0; border-radius:0; background:none; box-shadow:none; }
   .phone { border-radius:0; }
   .app-header { padding-top:calc(10px + env(safe-area-inset-top)); }
   .screen { padding:16px 16px 24px; }
@@ -1667,3 +1667,103 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .saved-offer h2 { font-size:18px; margin:0 0 6px; overflow-wrap:anywhere; }
 .saved-offer p { font-size:15px; line-height:1.45; color:var(--text-2); margin:0 0 12px; }
 .pay-hint--shared { font-size:13.5px; line-height:1.45; }
+
+/* =====================================================================================
+   Real phones (portrait up to 560 px wide, or any phone held in landscape): the browser
+   viewport IS the screen. No device frame, fake status bar or home indicator; the page
+   itself scrolls (so the browser toolbars can collapse and the keyboard can push fields
+   into view), the header and tab bar stay put with sticky positioning, and both respect
+   the notch / home-indicator safe areas. Desktop keeps the iPhone presentation above.
+   ===================================================================================== */
+@media (max-width:560px), (max-height:500px) and (orientation:landscape) {
+  /* Browser page zoom / larger text narrows the CSS viewport below 320 px: reflow, don't scroll sideways. */
+  body { min-width:0; }
+  .stage { display:block; min-height:0; padding:0; gap:0; background:var(--app-bg); }
+  .stage-caption,.status-bar,.home-indicator,.device-button { display:none; }
+  .device,.device-bezel { width:100%; height:auto; aspect-ratio:auto; padding:0; border-radius:0; background:none; box-shadow:none; }
+  /* No size containment: it would make the shell (and the result card) the containing block for
+     fixed sheets and cap the page at one viewport. Without a container, cq units fall back to the
+     small viewport and the one-screen height queries simply stop applying. */
+  .phone { display:flex; flex-direction:column; height:auto; min-height:100vh; min-height:100dvh; overflow:visible;
+    container-type:normal; border-radius:0; }
+  .app-header { position:sticky; top:0; z-index:1100;
+    padding:calc(6px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 6px calc(16px + env(safe-area-inset-left));
+    -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px); }
+  .screen { flex:1 0 auto; min-height:0; overflow:visible; overscroll-behavior:auto;
+    padding:16px calc(16px + env(safe-area-inset-right)) 24px calc(16px + env(safe-area-inset-left));
+    scroll-padding:0; }
+  .page-merchant .screen { padding:14px calc(16px + env(safe-area-inset-right)) 28px calc(16px + env(safe-area-inset-left)); }
+  /* The tab bar takes its own space at the end of the page flow, so it can never sit over the last
+     button; sticky keeps it on screen while the page scrolls. Above Leaflet's panes (z-index 1000). */
+  .navigation { position:sticky; bottom:0; z-index:1100;
+    padding:6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+  /* Page scrolling: focused fields and anchors land clear of the sticky header and tab bar. */
+  html { scroll-padding-top:calc(64px + env(safe-area-inset-top)); scroll-padding-bottom:calc(72px + env(safe-area-inset-bottom)); }
+
+  /* Smart Match result: the card keeps its layout but grows with its content instead of being
+     squeezed into one viewport. */
+  .screen:has(.match-card) { padding:12px calc(16px + env(safe-area-inset-right)) 0 calc(16px + env(safe-area-inset-left)); }
+  .screen:has(.match-card) .match-card { container-type:normal; }
+  .screen:has(.match-card) .result-why-text { display:block; -webkit-line-clamp:none; overflow:visible; }
+
+  /* Sheets cover the viewport (not the page), scroll inside, and lift above an open keyboard
+     (--keyboard-inset / --vv-height come from the visualViewport helper in script.js). */
+  .result-sheet { position:fixed; }
+  .result-sheet-backdrop { position:fixed; }
+  .result-sheet-panel { position:fixed; bottom:var(--keyboard-inset,0px); max-height:88vh; max-height:88dvh;
+    max-height:calc(var(--vv-height,100dvh) * .88);
+    padding-left:calc(var(--space-5) + env(safe-area-inset-left)); padding-right:calc(var(--space-5) + env(safe-area-inset-right)); }
+  .onboard-overlay { position:fixed; z-index:2100; padding:calc(10px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+  .onboard-sheet { max-height:calc(var(--vv-height,100dvh) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overscroll-behavior:contain; }
+  .account-menu-sheet { max-width:calc(100vw - 32px); max-height:calc(var(--vv-height,100dvh) - 80px - env(safe-area-inset-top)); overflow-y:auto; }
+  .sheet-dialog { max-height:calc(var(--vv-height,100dvh) - 32px); overflow-y:auto; overscroll-behavior:contain; }
+
+  /* Long merchant names, addresses and reward wording (English or Chinese) wrap instead of pushing
+     the page sideways; a word only breaks when it cannot fit on its own line. */
+  .screen { overflow-wrap:break-word; }
+  .heading-to strong,.heading-to em,.pay-merchant h2,.pay-merchant p { overflow-wrap:anywhere; }
+  .screen fieldset { min-width:0; }
+  .time-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .time-row input[type="time"] { min-width:0; max-width:100%; }
+  .tag-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .tag-grid span { overflow-wrap:anywhere; }
+
+  /* 16 px text in every typed field so iOS Safari never zooms the page on focus. */
+  .field input,.field select,.reward-custom-input,.share-fallback input,.m-search input { font-size:16px; }
+
+  /* Touch targets: at least 44 x 44 px without changing how the controls look. */
+  .sheet-close { min-height:44px; min-width:44px; }
+  .back { min-height:44px; }
+  .account-menu>summary { position:relative; }
+  .account-menu>summary::after { content:''; position:absolute; inset:-6px; border-radius:50%; }
+  .looking-edit { position:relative; }
+  .looking-edit::after { content:''; position:absolute; left:-10px; right:-10px; top:50%; height:44px; transform:translateY(-50%); }
+  .brand { position:relative; }
+  .brand::after { content:''; position:absolute; left:-4px; right:-4px; top:50%; height:44px; transform:translateY(-50%); }
+  .mood-chip span { min-height:44px; }
+  .reset-demo-button { min-height:44px; }
+  .back-icon { width:44px; height:44px; flex-basis:44px; }
+  .vouch-row a { min-height:44px; }
+}
+/* Very narrow viewports (a small phone with browser zoom or larger text): the 7-day chart labels
+   may wrap rather than widen the page. */
+@media (max-width:340px) {
+  .trend-chart:not(.trend-chart--hourly) .trend-col { min-width:0; }
+  .trend-chart:not(.trend-chart--hourly) .trend-date { white-space:normal; }
+  .trend-chart:not(.trend-chart--hourly) { gap:4px; }
+}
+/* Phone held sideways: keep line lengths readable instead of stretching across the whole width. */
+@media (max-height:500px) and (orientation:landscape) {
+  .screen { padding-left:max(calc(16px + env(safe-area-inset-left)), calc((100% - 600px) / 2));
+    padding-right:max(calc(16px + env(safe-area-inset-right)), calc((100% - 600px) / 2)); }
+  .screen:has(.match-card) { padding-left:max(calc(16px + env(safe-area-inset-left)), calc((100% - 600px) / 2));
+    padding-right:max(calc(16px + env(safe-area-inset-right)), calc((100% - 600px) / 2)); }
+  .page-merchant .screen { padding-left:max(calc(16px + env(safe-area-inset-left)), calc((100% - 640px) / 2));
+    padding-right:max(calc(16px + env(safe-area-inset-right)), calc((100% - 640px) / 2)); }
+  /* Height is scarce sideways: the header scrolls away with the page; only the tab bar stays. */
+  .app-header { position:relative; }
+  html { scroll-padding-top:calc(12px + env(safe-area-inset-top)); }
+  .navigation { padding-top:2px; }
+  .navigation a { min-height:46px; }
+  .result-sheet-panel { max-width:640px; margin:0 auto; border-radius:var(--r-xl) var(--r-xl) 0 0; }
+}
