@@ -209,7 +209,8 @@ test('Jia completes rejection → Choose this → Scan → Pay → Vouch → sha
   assert.equal(vouch.merchantId, chosenId);
   assert.equal(vouch.tagLabel, 'Worth it');
   const shared = await jia.request(created.location);
-  assert.match(shared.html, /Payment-Verified Vouch/);
+  assert.match(shared.html, /Vouch created/);
+  assert.match(shared.html, /After a demo payment/);
   assert.match(shared.html, /data-share-platform="whatsapp"/);
   assert.match(shared.html, /data-share-platform="telegram"/);
   assert.match(shared.html, /data-share-platform="copy"/);

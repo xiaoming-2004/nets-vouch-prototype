@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { Redis } = require('@upstash/redis');
 // Smart Match RESULT presentation only (photo, demo Vouch count, walking map) - no matching logic.
 const smartMatchResult = require('./smart-match-result');
+const { createSharedVouchStore } = require('./shared-vouch-store');
 // Smart Match request deadline (AsyncLocalStorage) and the shared dietary-evidence store.
 const requestBudget = require('./request-budget');
 // Pure Smart Match discovery helpers: rung planning, closest-first ordering, explicit-requirement detection.
@@ -373,8 +374,10 @@ const vouchTags = [
   { id: 'would-return', label: 'Would return' }
 ];
 
-// Shared links live across demo sessions, but disappear when this prototype restarts.
-const sharedOffers = new Map();
+// Shared Vouch links, sender reward events and 30-day referral records. Upstash when configured
+// (shared by every Vercel instance); otherwise this process's memory, lost on restart. See
+// shared-vouch-store.js for each record's lifetime.
+let sharedVouchStore = createSharedVouchStore(upstashRedis);
 
 // Prototype identity support: a stable userId per demo persona (no real auth). Lets
 // self-referral and cooldown rules key off who someone actually is, not just their browser session.
@@ -384,17 +387,14 @@ const demoIdentities = {
 };
 function isValidDemoIdentity(id) { return Object.prototype.hasOwnProperty.call(demoIdentities, id); }
 
-// Caps how often the same sender/recipient/merchant referral loop can earn a reward.
-const referralCooldowns = new Map();
+// Caps how often the same sender/recipient/merchant referral loop can earn a reward (30 days). The
+// record lives in the shared Vouch store, whose lifetime for it is never shorter than the rule.
 function referralCooldownKey(senderUserId, recipientUserId, merchantId) {
   return senderUserId + '|' + recipientUserId + '|' + merchantId;
 }
-function isReferralOnCooldown(senderUserId, recipientUserId, merchantId) {
-  const last = referralCooldowns.get(referralCooldownKey(senderUserId, recipientUserId, merchantId));
+async function isReferralOnCooldown(senderUserId, recipientUserId, merchantId) {
+  const last = await sharedVouchStore.referralAt(referralCooldownKey(senderUserId, recipientUserId, merchantId));
   return Boolean(last && Date.now() - last < REFERRAL_COOLDOWN_MS);
-}
-function recordReferralConversion(senderUserId, recipientUserId, merchantId) {
-  referralCooldowns.set(referralCooldownKey(senderUserId, recipientUserId, merchantId), Date.now());
 }
 
 // Illustrative sample baseline, displayed separately from live Open House activity.
@@ -840,6 +840,9 @@ function createInitialDemo(userId) {
 function initialiseDemoSession(req) {
   if (req.session.demoResetGeneration !== demoResetGeneration &&
       (req.session.demoResetGeneration !== undefined || demoResetGeneration > 0)) {
+    // This session is being reset now (lazily, after a Reset Demo elsewhere on this instance), so its
+    // own shared Vouch records go with it - and only those.
+    forgetSessionVouchRecords(req.session);
     req.session.demo = createInitialDemo('jia');
     req.session.demoUserStates = {};
   }
@@ -1949,11 +1952,13 @@ function bumpCampaignMetric(demo, merchantId, key) {
 // restart, so they are NOT recreated at zero: the recovered campaign starts with today's reward slots
 // and budget treated as used up (fail closed). Payment still works; no reward is promised until
 // tomorrow's counters reset.
-function recoverCampaignFailClosed(demo, merchantId) {
+// trustedMerchant: a merchant record this server wrote itself (a shared Vouch link's snapshot).
+function recoverCampaignFailClosed(demo, merchantId, trustedMerchant) {
   const existing = findCampaign(demo, merchantId);
   if (existing) return existing;
   const merchant = findMerchantById(fallbackMerchants, merchantId) ||
-    findMerchantById(demo.nearbyMerchants || [], merchantId) || null;
+    findMerchantById(demo.nearbyMerchants || [], merchantId) ||
+    (trustedMerchant && trustedMerchant.id === merchantId ? trustedMerchant : null);
   if (!merchant) return null;
   if (isLiveMerchant(merchant)) {
     discoveredMerchants.set(merchant.id, stripOriginFields(merchant));
@@ -2872,7 +2877,11 @@ function hasEarnedNormalRewardToday(demo, merchantId) {
 }
 
 // Both journeys use this function; the routes choose the journey explicitly.
-function recordPayment(demo, journey, amount, useCashback) {
+// options.referralOnCooldown is looked up from the shared store by the caller before this runs, so
+// the reward decision itself stays synchronous within the session's serialised request.
+function recordPayment(demo, journey, amount, useCashback, options) {
+  const referralOnCooldown = Boolean(options && options.referralOnCooldown);
+  const referralAt = options && options.referralAt ? options.referralAt : Date.now();
   if (journey.transactionId) return getOwnedTransaction(demo, journey.transactionId);
   const merchantCredit = getMerchantCredit(demo, journey.merchantId);
   const breakdown = paymentBreakdown(merchantCredit, amount, useCashback);
@@ -2882,8 +2891,7 @@ function recordPayment(demo, journey, amount, useCashback) {
   const effectiveClaim = getEffectiveVouchClaim(demo);
   const matchingClaim = effectiveClaim && effectiveClaim.status === 'CLAIMED' &&
     effectiveClaim.merchantId === journey.merchantId &&
-    effectiveClaim.senderUserId !== effectiveClaim.recipientUserId &&
-    !isReferralOnCooldown(effectiveClaim.senderUserId, effectiveClaim.recipientUserId, journey.merchantId) ?
+    effectiveClaim.senderUserId !== effectiveClaim.recipientUserId && !referralOnCooldown ?
     effectiveClaim : null;
   // The acquisition channel is a fact about how this visit happened, not about reward eligibility -
   // a Direct Scan must never be counted as a Smart Match conversion just because it was also eligible.
@@ -2963,14 +2971,14 @@ function recordPayment(demo, journey, amount, useCashback) {
       if (matchingClaim) {
         matchingClaim.status = 'REDEEMED';
         matchingClaim.transactionId = transaction.id;
-        recordReferralConversion(matchingClaim.senderUserId, matchingClaim.recipientUserId, journey.merchantId);
-        const offer = sharedOffers.get(matchingClaim.token);
-        if (offer) {
-          offer.redeemed = true;
-          offer.referredTransactionId = transaction.id;
-          offer.senderReferralPending = senderReferralReward;
-          offer.senderReferralCredited = false;
-        }
+        // Written to the shared store by persistReferral once this synchronous step finishes: the
+        // 30-day record, and the sender's reward event keyed by THIS payment so it is added once.
+        transaction.referral = {
+          token: matchingClaim.token, senderKey: matchingClaim.senderKey || null,
+          senderUserId: matchingClaim.senderUserId, recipientUserId: matchingClaim.recipientUserId,
+          merchantId: journey.merchantId, merchantName: journey.merchantName,
+          senderReward: senderReferralReward, at: referralAt, stored: false
+        };
         if (senderReferralReward > 0) {
           campaign.rewardBudgetSpentToday = money(campaign.rewardBudgetSpentToday + senderReferralReward);
           campaign.metrics.rewardCost = money(campaign.metrics.rewardCost + senderReferralReward);
@@ -3147,14 +3155,230 @@ function smartMatchResultDisplay(demo, recommendation) {
   };
 }
 
-function applyPendingReferralCredits(req) {
-  sharedOffers.forEach(function(offer) {
-    if (offer.senderUserId === req.session.demo.user.id && offer.senderReferralPending > 0 &&
-        offer.senderReferralCredited === false) {
-      addMerchantCredit(req.session.demo, offer.merchantId, offer.senderReferralPending);
-      offer.senderReferralCredited = true;
+// Writes the sender's reward event for a Shared Vouch payment to the shared store. Its durable
+// identity is the payment ID, added with an atomic set-if-absent, so a retry after a failure or a
+// replayed request adds nothing twice. It carries the link token so the link's owner can remove it on
+// reset. (The 30-day record was already reserved atomically before the payment.)
+async function persistReferral(transaction) {
+  const referral = transaction && transaction.referral;
+  if (!referral || referral.stored) return;
+  try {
+    if (referral.senderReward > 0 && referral.senderUserId) {
+      await sharedVouchStore.recordSenderReward(referral.senderUserId, {
+        id: transaction.id, token: referral.token || null, merchantId: referral.merchantId,
+        merchantName: referral.merchantName, amount: referral.senderReward, at: referral.at
+      });
     }
-  });
+    referral.stored = true;
+  } catch (error) {
+    logDiscovery('Shared Vouch store write failed; will retry on the next visit to this payment');
+  }
+}
+
+// How often a session state with no Vouches of its own looks for sender rewards for its persona
+// (a fresh session as Jia picks up Jia's rewards). States that have shared a Vouch look every request.
+const SENDER_REWARD_IDLE_CHECK_MS = 60 * 1000;
+
+// Adds the persona's sender rewards to this session state's balance. Balances stay per session: a
+// reward is credited to whichever session as that persona takes it first, and to no other.
+//   1. Rewards are grouped by the sender's demo persona, so any session as that persona can collect.
+//   2. Each event (durable ID: the friend's payment ID) is TAKEN atomically by one session state's
+//      holder ID, which was saved in the session before any take. The marker never passes to another
+//      holder, however much time passes.
+//   3. The credit, the "collected" mark and the "unconfirmed" mark are written in the same session
+//      object, and the session is saved BEFORE the take is confirmed.
+//        - Save failed: the session reloads without the credit; its holder takes the event again
+//          (allowed for the same holder) and re-credits it.
+//        - Save succeeded, confirmation failed: the session has the credit and the "unconfirmed"
+//          mark, so it never re-credits; it retries the confirmation on later requests.
+//        - Holder never returns: the event stays pending for reconciliation. No other session
+//          receives it - an uncertain reward is held, never issued twice.
+//   4. Events are never deleted on collection.
+// Returns the events whose takes need confirming once the session is saved.
+async function collectSenderRewards(demo, now) {
+  const at = now || Date.now();
+  if (!demo || !demo.user || !demo.user.id || !demo.rewardHolderId) return [];
+  if (!demo.collectedReferralEvents) demo.collectedReferralEvents = {};
+  if (!demo.unconfirmedReferralEvents) demo.unconfirmedReferralEvents = {};
+  const toConfirm = Object.keys(demo.unconfirmedReferralEvents);
+  const sharing = demo.paymentVerifiedVouches && demo.paymentVerifiedVouches.length;
+  if (!sharing && demo.senderRewardsCheckedAt && at - demo.senderRewardsCheckedAt < SENDER_REWARD_IDLE_CHECK_MS) return toConfirm;
+  demo.senderRewardsCheckedAt = at;
+  let events;
+  try {
+    events = await sharedVouchStore.listSenderRewards(demo.user.id);
+  } catch (error) {
+    logDiscovery('Shared Vouch rewards could not be read; they stay pending');
+    return toConfirm;
+  }
+  for (const event of events) {
+    if (!event || typeof event.id !== 'string' || demo.collectedReferralEvents[event.id]) continue;
+    const amount = money(Number(event.amount) || 0);
+    if (!(amount > 0) || typeof event.merchantId !== 'string') continue;
+    let mine;
+    try { mine = await sharedVouchStore.takeSenderReward(event.id, demo.rewardHolderId); }
+    catch (error) { logDiscovery('Shared Vouch reward could not be taken; it stays pending'); continue; }
+    if (!mine) continue; // another session as this persona has it
+    addMerchantCredit(demo, event.merchantId, amount);
+    demo.collectedReferralEvents[event.id] = true;
+    demo.unconfirmedReferralEvents[event.id] = true;
+    toConfirm.push(event.id);
+  }
+  return toConfirm;
+}
+
+// Marks the takes done now that the session holding their credit is saved. On failure the
+// "unconfirmed" mark stays in the session and the confirmation is retried on a later request.
+async function confirmSenderRewards(demo, eventIds) {
+  for (const id of eventIds) {
+    try {
+      await sharedVouchStore.confirmSenderReward(id, demo.rewardHolderId);
+      delete demo.unconfirmedReferralEvents[id];
+    } catch (error) {
+      logDiscovery('Shared Vouch reward confirmation failed; it is retried on the next request');
+    }
+  }
+}
+
+function collectSenderRewardsForRequest(req, done) {
+  const demo = req.session.demo;
+  // The holder ID must be in the saved session before it takes anything; otherwise a lost save
+  // would leave a marker no session can ever claim back.
+  if (!demo.rewardHolderId) {
+    demo.rewardHolderId = randomUUID();
+    return req.session.save(function(error) {
+      if (error) { delete demo.rewardHolderId; return done(); }
+      collectSenderRewardsForRequest(req, done);
+    });
+  }
+  collectSenderRewards(demo).then(function(toConfirm) {
+    if (!toConfirm.length) return done();
+    req.session.save(function(error) {
+      if (error) {
+        logDiscovery('Session save failed after collecting sender rewards; this session re-collects them');
+        return done();
+      }
+      confirmSenderRewards(demo, toConfirm).then(function() { done(); }, function() { done(); });
+    });
+  }, function() { done(); });
+}
+
+// --- Shared Vouch links --------------------------------------------------------------------------
+
+// "3:42 pm" in Singapore time, for the saved-offer deadline.
+function singaporeClock(ms) {
+  return new Date(ms).toLocaleTimeString('en-SG', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Singapore' });
+}
+
+// Directions to the merchant only: the destination, never an origin, so opening a link asks for no location.
+function destinationDirections(merchant, name, address) {
+  const walking = merchant ? smartMatchResult.buildWalkingDirections(null, merchant) : null;
+  if (walking) return walking.mapsUrl;
+  const place = merchant ? smartMatchResult.buildPlaceLink(merchant) : null;
+  if (place) return place.mapsUrl;
+  const maps = new URL('https://www.google.com/maps/search/');
+  maps.searchParams.set('api', '1');
+  maps.searchParams.set('query', [name, address].filter(Boolean).join(' '));
+  return maps.href;
+}
+
+function buildSharedLink(demo, transaction, vouch, token) {
+  const merchant = findMerchantForDemo(demo, transaction.merchantId);
+  const address = (merchant && merchant.address) || transaction.outlet || null;
+  return {
+    token: token, vouchId: vouch.id, senderKey: demo.vouchSenderKey,
+    senderUserId: demo.user.id, senderName: demo.user.name,
+    merchantId: transaction.merchantId, merchantName: transaction.merchantName,
+    address: address, area: address ? shortAddressText(address) : null,
+    directionsUrl: destinationDirections(merchant, transaction.merchantName, address),
+    // A discovered (Google) merchant may be unknown on another instance; this lets it be recognised.
+    merchant: merchant && isLiveMerchant(merchant) ? stripOriginFields(merchant) : null,
+    tag: vouch.tag, tagLabel: vouch.tagLabel, rewardAmount: vouch.rewardAmount,
+    createdAt: getCurrentDateAndTime().iso
+  };
+}
+
+async function storeSharedLink(vouch) {
+  try {
+    await sharedVouchStore.saveOffer(vouch.link);
+    vouch.linkStored = true;
+  } catch (error) {
+    logDiscovery('Shared Vouch link could not be stored; it will be retried from the share page');
+  }
+}
+
+async function loadSharedLink(token) {
+  if (typeof token !== 'string' || !/^vouch-[a-z0-9-]{1,80}$/i.test(token)) return null;
+  try {
+    const offer = await sharedVouchStore.getOffer(token);
+    return offer && offer.token === token && typeof offer.merchantId === 'string' ? offer : null;
+  } catch (error) {
+    logDiscovery('Shared Vouch link could not be read');
+    return null;
+  }
+}
+
+// The same words and URL for every share method.
+function shareContent(merchantName, rewardAmount) {
+  return {
+    title: 'A Vouch for ' + merchantName,
+    // Never the payment amount. "Can earn": the credit depends on a qualifying payment.
+    text: rewardAmount > 0
+      ? 'I Vouched for ' + merchantName + ' on Vouch. Save the offer and you can earn $' +
+        rewardAmount.toFixed(2) + ' credit there with a qualifying NETS payment within 20 minutes of saving.'
+      : 'I Vouched for ' + merchantName + ' on Vouch.'
+  };
+}
+
+async function referralCooldownSafe(senderUserId, recipientUserId, merchantId) {
+  try { return await isReferralOnCooldown(senderUserId, recipientUserId, merchantId); }
+  catch (error) { return false; }
+}
+
+// Which state the friend's page is in, using only the existing rules.
+async function sharedOfferView(demo, offer) {
+  const claim = getEffectiveVouchClaim(demo);
+  const mine = claim && claim.token === offer.token ? claim : null;
+  // On an instance that has never seen a discovered merchant, the link's own snapshot (written by this
+  // server when the Vouch was created) is what identifies it; its campaign is recovered fail-closed.
+  const campaign = findCampaign(demo, offer.merchantId) ||
+    recoverCampaignFailClosed(demo, offer.merchantId, offer.merchant || null);
+  const running = Boolean(campaign && getCampaignAvailability(campaign, false).available);
+  // Missing state is not a pause: no campaign at all, or one recovered fail-closed because this
+  // server lost (or never had) the merchant's offer state.
+  const unknown = !campaign || Boolean(campaign.recoveredAfterRestart && !running);
+  let state;
+  if (offer.senderUserId === demo.user.id) state = 'own';
+  else if (mine && mine.status === 'REDEEMED') state = 'earned';
+  else if (await referralCooldownSafe(offer.senderUserId, demo.user.id, offer.merchantId)) state = 'rewarded';
+  else if (unknown) state = 'unavailable';
+  else if (!running) state = 'paused';
+  else if (mine && mine.status === 'CLAIMED') state = 'saved';
+  else if (mine && mine.status === 'EXPIRED') state = 'ended';
+  else state = 'available';
+  const other = claim && claim.status === 'CLAIMED' && claim.token !== offer.token ? claim : null;
+  return {
+    state: state, campaign: campaign, running: running,
+    minimumSpend: campaign ? campaign.minimumEligibleSpend : null,
+    senderReward: campaign && running ? campaign.senderReferralReward : 0,
+    deadline: mine && mine.expiresAt ? singaporeClock(mine.expiresAt) : null,
+    replaces: other && (state === 'available' || state === 'ended') ? other : null,
+    share: shareContent(offer.merchantName, running ? offer.rewardAmount : 0)
+  };
+}
+
+// The saved offer, for the rewards page, so it can be found again without the link.
+function savedOfferSummary(demo) {
+  const claim = getEffectiveVouchClaim(demo);
+  if (!claim || (claim.status !== 'CLAIMED' && claim.status !== 'EXPIRED') || !claim.token) return null;
+  const campaign = findCampaign(demo, claim.merchantId);
+  const running = Boolean(campaign && getCampaignAvailability(campaign, false).available);
+  return {
+    token: claim.token, merchantId: claim.merchantId, merchantName: claim.merchantName,
+    senderName: claim.senderName || null, rewardAmount: claim.rewardAmount, status: claim.status,
+    deadline: singaporeClock(claim.expiresAt), running: running,
+    unknown: !campaign || Boolean(campaign.recoveredAfterRestart && !running)
+  };
 }
 
 // Serialise requests from the same demo session, including double-clicked payments.
@@ -3178,10 +3402,11 @@ app.use(function(req, res, next) {
     res.once('finish', release);
     req.session.reload(function() {
       initialiseDemoSession(req);
-      applyPendingReferralCredits(req);
-      res.locals.demoUser = req.session.demo.user;
-      res.set('Cache-Control', 'no-store');
-      next();
+      collectSenderRewardsForRequest(req, function() {
+        res.locals.demoUser = req.session.demo.user;
+        res.set('Cache-Control', 'no-store');
+        next();
+      });
     });
   }
 });
@@ -3754,7 +3979,7 @@ app.post('/scan', function(req, res) {
   campaign.metrics.scans += 1;
   res.redirect('/scan/payment?m=' + encodeURIComponent(merchant.id));
 });
-app.get('/scan/payment', function(req, res) {
+app.get('/scan/payment', async function(req, res) {
   const demo = req.session.demo;
   let scan = demo.currentScanPayment;
 
@@ -3779,19 +4004,25 @@ app.get('/scan/payment', function(req, res) {
   }
   const claim = getEffectiveVouchClaim(demo);
   const matchingSharedClaim = claim && claim.status === 'CLAIMED' && claim.merchantId === scan.merchantId;
+  const sharedClaim = matchingSharedClaim && claim.senderUserId !== claim.recipientUserId &&
+    !(await referralCooldownSafe(claim.senderUserId, claim.recipientUserId, scan.merchantId)) ? claim : null;
   res.render('payment', { journey: scan, scan: true,
     merchantCredit: getMerchantCredit(demo, scan.merchantId),
     campaign: findCampaignForMerchant(findMerchantForDemo(demo, scan.merchantId), demo),
-    dailyRewardEarned: hasEarnedNormalRewardToday(demo, scan.merchantId) && !matchingSharedClaim,
+    sharedClaim: sharedClaim,
+    dailyRewardEarned: hasEarnedNormalRewardToday(demo, scan.merchantId) && !sharedClaim,
     error: req.query.error === 'amount' ? 'Enter $0.01–$1,000 with no more than two decimal places.' : null });
 });
-app.post('/scan/payment', function(req, res) {
+app.post('/scan/payment', async function(req, res) {
   const demo = req.session.demo;
   // The unique scan journey ID is the payment-attempt token submitted by the form.
   const processedId = demo.processedPaymentAttempts[req.body.journeyId];
   if (processedId) {
     const processed = getOwnedTransaction(demo, processedId);
-    if (processed) return res.redirect(receiptUrl(processed));
+    if (processed) {
+      await persistReferral(processed);
+      return res.redirect(receiptUrl(processed));
+    }
   }
   const scan = demo.currentScanPayment;
   if (!scan || req.body.journeyId !== scan.id) return res.redirect('/scan');
@@ -3803,7 +4034,33 @@ app.post('/scan/payment', function(req, res) {
   const amount = parsePaymentAmount(req.body.amount);
   if (amount === null) return res.redirect('/scan/payment?error=amount');
   scan.enteredAmount = amount;
-  const transaction = recordPayment(demo, scan, amount, req.body.useCashback === 'on');
+  // The 30-day sender/friend/merchant record is RESERVED atomically before the payment is recorded,
+  // so two payments racing in different sessions or instances cannot both earn the Shared Vouch
+  // reward. If this payment then doesn't earn it (spend too low, budget, paused), the reservation is
+  // released. If the store can't be reached the payment still goes through, failing closed: no
+  // Shared Vouch reward on an unknown record.
+  const claim = getEffectiveVouchClaim(demo);
+  let referralOnCooldown = false;
+  let reservation = null;
+  if (claim && claim.status === 'CLAIMED' && claim.merchantId === scan.merchantId &&
+      claim.senderUserId !== claim.recipientUserId) {
+    const key = referralCooldownKey(claim.senderUserId, claim.recipientUserId, scan.merchantId);
+    const at = Date.now();
+    try {
+      if (await sharedVouchStore.reserveReferral(key, at)) reservation = { key: key, at: at };
+      else referralOnCooldown = true;
+    } catch (error) {
+      logDiscovery('Shared Vouch referral record unavailable; this payment earns no Shared Vouch reward');
+      referralOnCooldown = true;
+    }
+  }
+  const transaction = recordPayment(demo, scan, amount, req.body.useCashback === 'on',
+    { referralOnCooldown: referralOnCooldown, referralAt: reservation ? reservation.at : null });
+  if (reservation && !transaction.referral) {
+    try { await sharedVouchStore.releaseReferral(reservation.key, reservation.at); }
+    catch (error) { logDiscovery('Shared Vouch referral reservation could not be released; it stays in place'); }
+  }
+  await persistReferral(transaction);
   res.redirect(receiptUrl(transaction));
 });
 app.post('/scan/cancel', function(req, res) {
@@ -3815,10 +4072,11 @@ app.post('/scan/cancel', function(req, res) {
 
 // Receipts always identify a transaction, never a global latest payment.
 app.get('/payment-success', function(req, res) { res.redirect('/home'); });
-app.get('/payment-success/:id', function(req, res) {
+app.get('/payment-success/:id', async function(req, res) {
   const demo = req.session.demo;
   const transaction = getOwnedTransaction(demo, req.params.id);
   if (!transaction) return transactionNotFound(res);
+  await persistReferral(transaction);
   res.render('payment-success', { transaction: transaction, canVouch: canVouch(transaction), vouchTags: vouchTags });
 });
 
@@ -3837,7 +4095,7 @@ app.get('/vouch/:id', function(req, res) {
   res.render('vouch', { transaction: transaction, vouchTags: vouchTags,
     tagError: req.query.error === 'tag' });
 });
-app.post('/vouch/:id', function(req, res) {
+app.post('/vouch/:id', async function(req, res) {
   const demo = req.session.demo;
   const transaction = getOwnedTransaction(demo, req.params.id);
   if (!transaction) return transactionNotFound(res);
@@ -3853,16 +4111,17 @@ app.post('/vouch/:id', function(req, res) {
       status: 'Completed', verifiedStatus: 'Payment-Verified (Simulated)',
       tag: tag, tagLabel: tag ? getVouchTagLabel(tag) : 'Payment-Verified', shareToken: shareToken
     };
-    demo.paymentVerifiedVouches.unshift(vouch);
     const campaign = findCampaign(demo, transaction.merchantId);
-    sharedOffers.set(shareToken, {
-      token: shareToken, vouchId: vouch.id, ownerSessionId: req.sessionID, senderUserId: demo.user.id,
-      merchantId: transaction.merchantId,
-      merchantName: transaction.merchantName, user: demo.user.name, tagLabel: vouch.tagLabel,
-      rewardAmount: campaign ? campaign.rewardAmount : 0.50
-    });
+    if (!demo.vouchSenderKey) demo.vouchSenderKey = randomUUID();
+    // The link carries everything the friend's page needs, fixed at creation: the reward amount,
+    // the merchant's identity and destination. No payment amount, and no location of the sender.
+    vouch.rewardAmount = campaign ? campaign.rewardAmount : 0.50;
+    vouch.link = buildSharedLink(demo, transaction, vouch, shareToken);
+    vouch.linkStored = false;
+    demo.paymentVerifiedVouches.unshift(vouch);
     transaction.vouchCreated = true;
     setVouchDecision(demo, transaction, 'created');
+    await storeSharedLink(vouch);
   } else if (transaction.vouchDecision === 'pending' && req.body.action === 'skip') {
     setVouchDecision(demo, transaction, 'skipped');
   }
@@ -3870,7 +4129,7 @@ app.post('/vouch/:id', function(req, res) {
   if (transaction.vouchDecision === 'pending') return res.redirect('/vouch/' + transaction.id);
   res.redirect('/home');
 });
-app.get('/vouch/:id/success', function(req, res) {
+app.get('/vouch/:id/success', async function(req, res) {
   const demo = req.session.demo;
   const transaction = getOwnedTransaction(demo, req.params.id);
   if (!transaction) return transactionNotFound(res);
@@ -3880,44 +4139,47 @@ app.get('/vouch/:id/success', function(req, res) {
     if (demo.paymentVerifiedVouches[i].transactionId === transaction.id) vouch = demo.paymentVerifiedVouches[i];
   }
   if (!vouch) return res.redirect('/home');
+  if (vouch.link && !vouch.linkStored) await storeSharedLink(vouch);
+  const campaign = findCampaign(demo, transaction.merchantId);
+  const rewardAmount = typeof vouch.rewardAmount === 'number' ? vouch.rewardAmount
+    : (campaign ? campaign.rewardAmount : 0);
+  const running = Boolean(campaign && getCampaignAvailability(campaign, false).available);
   res.render('vouch-success', { transaction: transaction, vouch: vouch,
     sharePath: '/offers/' + vouch.shareToken,
-    campaign: findCampaign(demo, transaction.merchantId) });
+    linkReady: !vouch.link || vouch.linkStored,
+    rewardAmount: rewardAmount, running: running,
+    senderReward: campaign && running ? campaign.senderReferralReward : 0,
+    minimumSpend: campaign ? campaign.minimumEligibleSpend : null,
+    area: vouch.link ? vouch.link.area : null,
+    share: shareContent(transaction.merchantName, running ? rewardAmount : 0) });
 });
 
-// A copied Vouch link can be opened by another demo session and claimed once.
-app.get('/offers/:token', function(req, res) {
-  const offer = sharedOffers.get(req.params.token);
-  if (!offer) return res.status(404).render('shared-offer', { offer: null, claimed: false, own: false });
-  const demo = req.session.demo;
-  const claim = getEffectiveVouchClaim(demo);
-  const claimed = Boolean(claim && claim.vouchId === offer.vouchId);
-  res.render('shared-offer', { offer: offer, claimed: claimed, claim: claim,
-    own: offer.senderUserId === demo.user.id });
+// A shared Vouch link can be opened in any demo session. "Save offer" stores a 20-minute saved offer
+// on the friend's own session; credit is only added after a qualifying payment (recordPayment).
+app.get('/offers/:token', async function(req, res) {
+  const offer = await loadSharedLink(req.params.token);
+  if (!offer) return res.status(404).render('shared-offer', { offer: null });
+  res.render('shared-offer', Object.assign({ offer: offer }, await sharedOfferView(req.session.demo, offer)));
 });
-app.post('/offers/:token/claim', function(req, res) {
+app.post('/offers/:token/claim', async function(req, res) {
   const demo = req.session.demo;
-  const offer = sharedOffers.get(req.params.token);
-  // A person cannot refer themselves, even from a different browser/session - identity is what matters.
-  if (!offer || offer.senderUserId === demo.user.id) return res.redirect('/offers/' + req.params.token);
-  const campaign = findCampaign(demo, offer.merchantId);
-  if (!campaign || !getCampaignAvailability(campaign, false).available) {
-    return res.redirect('/offers/' + req.params.token);
-  }
-  const activeClaim = getEffectiveVouchClaim(demo);
-  if (activeClaim && activeClaim.vouchId === offer.vouchId && activeClaim.status === 'REDEEMED') {
-    return res.redirect('/offers/' + offer.token);
-  }
-  if (!activeClaim || activeClaim.vouchId !== offer.vouchId || activeClaim.status !== 'CLAIMED') {
+  const offer = await loadSharedLink(req.params.token);
+  if (!offer) return res.redirect('/offers/' + encodeURIComponent(req.params.token));
+  const view = await sharedOfferView(demo, offer);
+  // Saving is allowed only from these states; every other state (own link, already saved, earned,
+  // already rewarded, paused) leaves the session untouched, so repeat taps and refreshes are no-ops.
+  // One saved offer per person: saving this one replaces any other saved offer, as before.
+  if (view.state === 'available' || view.state === 'ended') {
     demo.activeVouchClaim = {
       vouchId: offer.vouchId, token: offer.token, merchantId: offer.merchantId,
       merchantName: offer.merchantName, rewardAmount: offer.rewardAmount, status: 'CLAIMED',
-      senderUserId: offer.senderUserId, recipientUserId: demo.user.id,
+      senderUserId: offer.senderUserId, senderName: offer.senderName, senderKey: offer.senderKey || null,
+      recipientUserId: demo.user.id,
       claimedAt: getCurrentDateAndTime().iso, expiresAt: Date.now() + CLAIM_EXPIRY_MS, transactionId: null
     };
-    campaign.metrics.sharedVouchClaims += 1;
+    view.campaign.metrics.sharedVouchClaims += 1;
   }
-  res.redirect('/offers/' + offer.token);
+  res.redirect('/offers/' + encodeURIComponent(offer.token));
 });
 app.post('/transactions/:id/done', function(req, res) {
   const demo = req.session.demo;
@@ -3941,7 +4203,8 @@ app.get('/profile', function(req, res) {
     dietarySaved: req.query.saved === 'dietary' });
 });
 app.get('/profile/rewards', function(req, res) {
-  res.render('profile-rewards', { rewardCredits: getRewardCredits(req.session.demo) });
+  const demo = req.session.demo;
+  res.render('profile-rewards', { rewardCredits: getRewardCredits(demo), savedOffer: savedOfferSummary(demo) });
 });
 // "Dietary restrictions": the ONLY place a saved restriction is chosen. Craving, mood, budget and
 // walking distance are current-meal inputs and live in Home / the Smart Match refine controls.
@@ -4433,6 +4696,46 @@ app.post('/merchant/dietary', function(req, res) {
 // Upstash configured across several server instances, a reset on one instance does not reach
 // sessions being served by another. Single instance (including local and a single Vercel lambda)
 // resets completely. See handover.md.
+// The shared Vouch records one stored session can prove it owns, across all its persona states:
+// links it created (and, through their tokens, the pending sender rewards those links produced),
+// 30-day records its own payments reserved, and the reward markers it holds (their credit is wiped
+// with the session, so they are handed back rather than lost).
+function ownedVouchRecords(sessionData) {
+  const states = [];
+  if (sessionData && sessionData.demo) states.push(sessionData.demo);
+  Object.values((sessionData && sessionData.demoUserStates) || {}).forEach(function(state) { if (state) states.push(state); });
+  const tokens = new Set();
+  const personas = new Set();
+  const referrals = [];
+  const held = [];
+  states.forEach(function(state) {
+    if (state.user && state.user.id) personas.add(state.user.id);
+    (state.paymentVerifiedVouches || []).forEach(function(vouch) { if (vouch && vouch.shareToken) tokens.add(vouch.shareToken); });
+    (state.transactions || []).forEach(function(transaction) {
+      const referral = transaction && transaction.referral;
+      if (referral && referral.at && referral.senderUserId && referral.recipientUserId && referral.merchantId) {
+        referrals.push({ key: referralCooldownKey(referral.senderUserId, referral.recipientUserId, referral.merchantId), at: referral.at });
+      }
+    });
+    if (state.rewardHolderId) {
+      Object.keys(state.collectedReferralEvents || {}).forEach(function(id) { held.push({ id: id, holder: state.rewardHolderId }); });
+    }
+  });
+  return { tokens: Array.from(tokens), personas: Array.from(personas), referrals: referrals, held: held };
+}
+
+// Removes a reset session's own shared Vouch records. Never throws: a store failure is logged and the
+// records then expire with their normal lifetimes.
+async function forgetSessionVouchRecords(sessionData) {
+  try {
+    const owned = ownedVouchRecords(sessionData); // read synchronously, before the caller resets it
+    if (!owned.tokens.length && !owned.referrals.length && !owned.held.length) return;
+    await sharedVouchStore.forgetOwned(owned);
+  } catch (error) {
+    logDiscovery('Shared Vouch records of a reset session could not be removed; they expire normally');
+  }
+}
+
 function resetOtherStoredSessions(currentSessionId, generation, done) {
   if (typeof demoStore.all !== 'function') {
     // Not enumerable: the reset generation covers these sessions lazily on their next request.
@@ -4451,24 +4754,29 @@ function resetOtherStoredSessions(currentSessionId, generation, done) {
         if (!remaining) done(failure, { swept: ids.length, enumerable: true });
         return;
       }
+      const forgotten = forgetSessionVouchRecords(stored);
       stored.demo = createInitialDemo('jia');
       stored.demoUserStates = {};
       stored.demoResetGeneration = generation;
-      demoStore.set(id, stored, function(saveError) {
-        if (saveError && !failure) failure = saveError;
-        remaining -= 1;
-        if (!remaining) done(failure, { swept: ids.length, enumerable: true });
+      forgotten.then(function() {
+        demoStore.set(id, stored, function(saveError) {
+          if (saveError && !failure) failure = saveError;
+          remaining -= 1;
+          if (!remaining) done(failure, { swept: ids.length, enumerable: true });
+        });
       });
     });
   });
 }
 
-app.post('/reset-demo', function(req, res) {
+app.post('/reset-demo', async function(req, res) {
   // This helper control has always reset shared campaign state, so reset all demo
   // sessions too. The generation also protects against an in-flight stale save.
+  // Shared Vouch records follow the sessions actually reset: this one now, enumerable sessions in
+  // the sweep below, and any other session on this instance when the generation resets it. Records
+  // no reset session owns (another instance's visitors) are left in place.
   demoResetGeneration += 1;
-  sharedOffers.clear();
-  referralCooldowns.clear();
+  await forgetSessionVouchRecords(req.session);
   merchantPaymentFeed.splice(0, merchantPaymentFeed.length,
     ...initialMerchantPaymentFeed.map(function(payment) { return { ...payment }; }));
   merchantCampaignStore.forEach(function(campaign) {
@@ -4524,7 +4832,11 @@ module.exports = { app: app, createInitialDemo: createInitialDemo, demoStore: de
   getRewardConfigForTest: getRewardConfig,
   rewardCreditText: rewardCreditText,
   validateRewardLabel: validateRewardLabel,
-  resetReferralCooldowns: function() { referralCooldowns.clear(); },
+  resetReferralCooldowns: function() { if (sharedVouchStore.clearReferralsSync) sharedVouchStore.clearReferralsSync(); },
+  getSharedVouchStore: function() { return sharedVouchStore; },
+  setSharedVouchStoreForTest: function(store) { sharedVouchStore = store; },
+  collectSenderRewardsForTest: collectSenderRewards,
+  confirmSenderRewardsForTest: confirmSenderRewards,
   clearDiscoveryCache: clearDiscoveryCache,
   // Test hook: simulates a server restart (in-memory campaign and discovered-merchant stores are lost).
   simulateServerRestartForTest: function() {

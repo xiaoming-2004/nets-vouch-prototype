@@ -1575,3 +1575,77 @@ details[open]>.sheet-trigger { color:var(--nets-red); border-color:var(--nets-re
 .m-fields--rows > .m-field > input { text-align:right; }
 .m-fields--rows > .m-field > .m-field-error { grid-column:1 / -1; }
 .page-merchant .screen > .m-caption { margin:0 2px 14px; }
+
+/* ---------------------------------------------------------------------------
+   Vouch sharing and saving (sender share page, friend's page, saved offer)
+   --------------------------------------------------------------------------- */
+/* One light layout for sender success, the sender's own link and every friend state. */
+.vx { text-align:left; }
+.vx-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--r-xl); padding:14px 14px 2px; margin:0 0 10px; box-shadow:var(--shadow-sm); }
+.vx-status { display:flex; align-items:center; gap:8px; font-size:16px; line-height:1.3; font-weight:750; color:var(--success); margin:0 0 8px; }
+.vx-tick { width:24px; height:24px; flex-shrink:0; display:grid; place-items:center; border-radius:50%; background:var(--success-bg); }
+.vx-tick svg { width:15px; height:15px; stroke:var(--success); }
+.vx-from { font-size:14px; font-weight:700; color:var(--text-2); margin:0 0 8px; }
+.vx-merchant { display:flex; align-items:center; gap:12px; }
+.vx-mono { width:44px; height:44px; }
+.vx-merchant-text { min-width:0; }
+.vx-name { display:block; font-size:17px; line-height:1.3; color:var(--text); overflow-wrap:anywhere; }
+.vx-address { display:block; font-size:14px; line-height:1.4; color:var(--text-2); overflow-wrap:anywhere; }
+.vx-tags { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 0; }
+.vx-tag { font-size:13px; font-weight:700; padding:5px 10px; border-radius:var(--r-pill); background:var(--nets-red-soft); color:var(--nets-red); }
+.vx-tag--muted { background:var(--surface-2); color:var(--text-2); font-weight:650; }
+.vx-benefit { margin:10px 0 0; padding:10px 12px; border-radius:var(--r-lg); background:var(--success-bg); }
+.vx-benefit--off { background:var(--surface-2); }
+.vx-benefit p { margin:0 0 4px; font-size:14px; line-height:1.4; color:var(--text); }
+.vx-benefit p:last-child { margin-bottom:0; }
+.vx-benefit .vx-benefit-title { font-size:16px; line-height:1.3; font-weight:750; margin:0 0 2px; overflow-wrap:anywhere; }
+.vx-benefit p + .vx-benefit-title { margin-top:8px; }
+.vx h1.vx-benefit-title, .vx h1.vx-status { letter-spacing:normal; }
+.vx-benefit .vx-note { font-size:13px; color:var(--text-2); margin-top:8px; }
+.vx-state { display:flex; align-items:center; gap:8px; font-size:14px !important; font-weight:700; color:var(--text-2) !important; margin:0 0 6px !important; }
+.vx-state--ok { color:var(--success) !important; }
+.vx-dot { width:10px; height:10px; border-radius:50%; background:currentColor; flex-shrink:0; }
+.vx-how { margin:2px 0 0; }
+.vx-how summary { min-height:44px; display:flex; align-items:center; gap:8px; font-size:14.5px; font-weight:700; color:var(--text); cursor:pointer; list-style:none; }
+.vx-how-note { flex:1; min-width:0; font-size:13px; font-weight:500; color:var(--text-2); }
+.vx-how-label { flex-shrink:0; }
+.vx-how summary::-webkit-details-marker { display:none; }
+.vx-how summary::after { content:''; width:8px; height:8px; border-right:2px solid var(--text-2); border-bottom:2px solid var(--text-2); transform:rotate(45deg); margin:0 4px 4px 0; transition:transform .15s; }
+.vx-how[open] summary::after { transform:rotate(-135deg); margin-bottom:-2px; }
+.vx-how summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; border-radius:var(--r-sm); }
+.vx-how ul { margin:0 0 10px; padding:0 0 0 20px; font-size:14px; line-height:1.45; color:var(--text); }
+.vx-how li { margin-bottom:4px; }
+.vx-replace { font-size:14px; line-height:1.45; padding:10px 12px; border-radius:var(--r-md); background:var(--warn-bg); color:var(--text); margin:0 0 12px; }
+.vx form + .button, .vx .button + .button { margin-top:10px; }
+.vx-done { margin-top:0; font-size:15px; }
+.screen:has(> .vx) { padding-top:10px; padding-bottom:6px; }
+/* Sender pages: the card stays at the top and the sharing group sits above the navigation, with the
+   free height between them. Nothing stretches; on short screens the group simply follows the card. */
+.screen:has(> .vx--sender) { display:flex; flex-direction:column; padding-bottom:12px; }
+.vx--sender { flex:1 0 auto; display:flex; flex-direction:column; }
+.vx--sender > .vx-card { margin-bottom:0; }
+.vx-actions { margin-top:auto; padding-top:10px; }
+.share-actions { margin:0; }
+.share-actions .share-primary { min-height:48px; padding-top:12px; padding-bottom:12px; }
+.share-actions .button svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.share-quick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:6px; }
+.share-chip { min-height:44px; min-width:0; display:flex; align-items:center; justify-content:center; gap:5px; padding:4px 4px; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:var(--r-md); font:inherit; font-size:13.5px; font-weight:650; white-space:nowrap; cursor:pointer; }
+.share-chip:hover { border-color:#c9d4de; }
+.share-chip-icon { width:22px; height:22px; display:grid; place-items:center; border-radius:7px; color:white; background:var(--nets-navy); flex-shrink:0; }
+.share-chip-icon svg { width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.share-chip-icon--wa { background:#1fa855; }
+.share-chip-icon--tg { background:#2384c6; }
+.share-chip:focus-visible, .share-actions .button:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.share-actions .share-status { min-height:20px; text-align:center; margin:4px 0 0; font-size:14px; line-height:1.4; }
+.share-actions .share-status[data-idle] { color:var(--text-2); font-weight:500; font-size:13px; }
+.share-fallback { display:block; margin-top:8px; }
+.share-fallback[hidden] { display:none; }
+.share-fallback span { display:block; font-size:13px; color:var(--text-2); margin-bottom:4px; }
+.share-fallback input { width:100%; min-height:48px; padding:10px 12px; border:1.5px solid var(--border); border-radius:var(--r-md); font-size:15px; background:var(--surface); color:var(--text); }
+.share-retry { margin-bottom:12px; }
+
+.saved-offer { padding:16px; margin-bottom:14px; }
+.saved-offer .eyebrow { margin-bottom:4px; }
+.saved-offer h2 { font-size:18px; margin:0 0 6px; overflow-wrap:anywhere; }
+.saved-offer p { font-size:15px; line-height:1.45; color:var(--text-2); margin:0 0 12px; }
+.pay-hint--shared { font-size:13.5px; line-height:1.45; }

@@ -1,0 +1,6 @@
+<% var vmEmoji = { 'worth-it': '💰', 'tasty': '😋', 'hidden-gem': '💎', 'would-return': '🔁' }; %>
+<div class="vx-merchant">
+<span class="scan-merchant-mono vx-mono" aria-hidden="true"><%= Array.from(name)[0] || '' %></span>
+<div class="vx-merchant-text"><strong class="vx-name"><%= name %></strong><% if (locals.area) { %><small class="vx-address"><%= area %></small><% } %></div>
+</div>
+<div class="vx-tags"><% if (locals.tag && tagLabel !== 'Payment-Verified') { %><span class="vx-tag"><% if (vmEmoji[tag]) { %><span aria-hidden="true"><%= vmEmoji[tag] %> </span><% } %><%= tagLabel %></span><% } %><span class="vx-tag vx-tag--muted">After a demo payment</span></div>

@@ -1,0 +1,15 @@
+<%# Conditions for a Shared Vouch reward. viewer: 'sender' or 'recipient'. Every value comes from the route. %>
+<% var you = viewer === 'sender' ? 'your friend' : 'you';
+   var You = viewer === 'sender' ? 'Your friend' : 'You'; %>
+<details class="vx-how">
+<summary><span class="vx-how-note">Simulated rewards · Conditions apply</span><span class="vx-how-label">How it works</span></summary>
+<ul>
+<li><%= You %> <%= viewer === 'sender' ? 'saves' : 'save' %> the offer. Saving doesn't add credit by itself.</li>
+<li>The 20 minutes start when <%= you %> <%= viewer === 'sender' ? 'saves' : 'save' %> it. Pay at <%= name %> before then.</li>
+<% if (locals.minimumSpend) { %><li>Spend $<%= minimumSpend.toFixed(2) %> or more, with at least $1 paid by NETS.</li><% } else { %><li>At least $1 of the payment is paid by NETS.</li><% } %>
+<li>The offer must still be running, and within its daily reward limits and budget, at payment time.</li>
+<li><%= viewer === 'sender' ? 'Each friend' : 'You' %> can earn from <%= viewer === 'sender' ? 'your' : senderName + '\'s' %> Vouches at <%= name %> once every 30 days.</li>
+<li>Credit can only be used at <%= name %>.</li>
+<% if (locals.senderReward > 0) { %><li><%= viewer === 'sender' ? 'Your' : senderName + '\'s' %> $<%= senderReward.toFixed(2) %> credit is added only if <%= you %> <%= viewer === 'sender' ? 'qualifies' : 'qualify' %>.</li><% } %>
+</ul>
+</details>

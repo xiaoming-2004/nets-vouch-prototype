@@ -1,38 +1,98 @@
-<%- include('partials/start', { title: offer ? 'A Vouch from a friend' : 'Offer unavailable' }) %>
+<%- include('partials/start', { title: offer ? 'A Vouch from a friend' : 'Link unavailable' }) %>
 <% if (!offer) { %>
 <section class="claim-state">
 <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 52 52" fill="none"><circle cx="26" cy="26" r="25" stroke-width="2.5"/><line x1="18" y1="18" x2="34" y2="34" stroke-width="2.5" stroke-linecap="round"/><line x1="34" y1="18" x2="18" y2="34" stroke-width="2.5" stroke-linecap="round"/></svg></div>
-<h1>This offer is no longer available.</h1>
-<p>The link may have expired or been removed. You can still find somewhere great nearby.</p>
-<a class="button" href="/home">Explore NETS Vouch</a>
+<h1>This link isn't available</h1>
+<p>It may have expired, or come from an earlier demo session.</p>
+<a class="button" href="/home">Explore Vouch</a>
 </section>
 <% } else { %>
-<section class="shared-vouch-card reveal"><p class="eyebrow">A Vouch from a friend</p><h1><%= offer.user %> Vouched for this place</h1><h2><%= offer.merchantName %></h2><div><% if (offer.tagLabel && offer.tagLabel !== 'Payment-Verified') { %><span>“<%= offer.tagLabel %>”</span><% } %><span>✓ Verified NETS Visit</span></div></section>
-<section class="offer-card card">
-<p class="eyebrow">Referral offer</p>
-<h2>Earn $<%= offer.rewardAmount.toFixed(2) %> <%= offer.merchantName %> Vouch Credit</h2>
-<p>Pay with NETS at <%= offer.merchantName %> after claiming this offer.</p>
-<% if (claimed && claim.status === 'REDEEMED') { %>
-<div class="status-icon status-icon--success" aria-hidden="true"><svg viewBox="0 0 52 52" fill="none"><circle cx="26" cy="26" r="25" stroke-width="2"/><polyline points="14 27 22 35 38 18" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-<p class="status-label status-label--success">Reward unlocked</p>
-<p>Payment verified at <%= offer.merchantName %>. Vouch Credit added to your balance.</p>
-<a class="button" href="/home">Done</a>
-<% } else if (claimed && claim.status === 'EXPIRED') { %>
-<div class="status-icon status-icon--warn" aria-hidden="true"><svg viewBox="0 0 52 52" fill="none"><circle cx="26" cy="26" r="25" stroke-width="2"/><line x1="26" y1="16" x2="26" y2="30" stroke-width="3" stroke-linecap="round"/><circle cx="26" cy="37" r="2" fill="currentColor"/></svg></div>
-<p class="status-label status-label--warn">Claim expired</p>
-<p>Your 20-minute window closed. Claim again to start a fresh timer.</p>
-<form method="POST" action="/offers/<%= offer.token %>/claim" data-single-submit><button class="button" type="submit">Claim offer again</button></form>
-<% } else if (claimed) { %>
-<div class="status-icon status-icon--success" aria-hidden="true"><svg viewBox="0 0 52 52" fill="none"><circle cx="26" cy="26" r="25" stroke-width="2"/><polyline points="14 27 22 35 38 18" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-<p class="status-label status-label--success">Offer saved</p>
-<p>Pay with NETS at <%= offer.merchantName %> within 20 minutes to unlock $<%= offer.rewardAmount.toFixed(2) %> Vouch Credit.</p>
-<a class="button" href="/scan">Scan to pay</a>
-<% } else if (own) { %>
-<p class="privacy-note">This is your own Vouch link. Share it with a friend to earn a referral bonus when they pay.</p>
-<a class="button" href="/home">Done</a>
+<% var amount = '$' + Number(offer.rewardAmount).toFixed(2);
+   var name = offer.merchantName;
+   var sender = offer.senderName;
+   var directions = offer.directionsUrl;
+   var how = { viewer: 'recipient', name: name, minimumSpend: minimumSpend, senderReward: senderReward, senderName: sender }; %>
+<section class="vx<%= state === 'own' ? ' vx--sender' : '' %>" aria-labelledby="vx-title" data-offer-state="<%= state %>">
+<div class="vx-card">
+<% if (state === 'own') { %>
+<h1 id="vx-title" class="vx-status"><span class="vx-tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><polyline points="5 12.5 10 17.5 19 7.5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>This is your Vouch</h1>
 <% } else { %>
-<form method="POST" action="/offers/<%= offer.token %>/claim" data-single-submit><button class="button" type="submit">Claim offer</button></form>
-<small>Claiming does not release credit. Pay with NETS at this merchant first.</small>
+<p class="vx-from">A Vouch from <%= sender %></p>
+<% } %>
+<%- include('partials/vouch-merchant', { name: name, area: offer.area, tag: offer.tag, tagLabel: offer.tagLabel }) %>
+
+<% if (state === 'own') { %>
+<%- include('partials/vouch-sender-summary', { running: running, amount: Number(offer.rewardAmount), senderReward: senderReward, name: name, minimumSpend: minimumSpend }) %>
+</div>
+<div class="vx-actions">
+<%- include('partials/share-actions', { sharePath: '/offers/' + offer.token, share: share, merchantName: name }) %>
+<a class="text-button vx-done" href="/home">Done</a>
+</div>
+
+<% } else if (state === 'earned') { %>
+<div class="vx-benefit">
+<p class="vx-state vx-state--ok"><span class="vx-dot" aria-hidden="true"></span>Credit earned</p>
+<h1 id="vx-title" class="vx-benefit-title"><%= amount %> credit added to your balance</h1>
+<p>You can use it only at <%= name %>.</p>
+<p class="vx-note">Simulated rewards</p>
+</div>
+</div>
+<a class="button" href="/profile/rewards">View my credit</a>
+
+<% } else if (state === 'rewarded') { %>
+<div class="vx-benefit vx-benefit--off">
+<p class="vx-state"><span class="vx-dot" aria-hidden="true"></span>Already rewarded</p>
+<h1 id="vx-title" class="vx-benefit-title">You've already earned credit from <%= sender %>'s Vouch here</h1>
+<p>A Vouch from the same friend can earn you credit at <%= name %> once every 30 days. You can still visit.</p>
+</div>
+</div>
+<a class="button" href="<%= directions %>" target="_blank" rel="noopener">Directions<span class="visually-hidden"> (opens Google Maps)</span></a>
+<a class="text-button vx-done" href="/home">Explore Vouch</a>
+
+<% } else if (state === 'paused') { %>
+<div class="vx-benefit vx-benefit--off">
+<p class="vx-state"><span class="vx-dot" aria-hidden="true"></span>Offer paused</p>
+<h1 id="vx-title" class="vx-benefit-title"><%= name %> isn't offering credit right now</h1>
+<p>Saved offers don't earn credit while it's paused. Credit you already have still works there. You can still visit.</p>
+</div>
+</div>
+<a class="button" href="<%= directions %>" target="_blank" rel="noopener">Directions<span class="visually-hidden"> (opens Google Maps)</span></a>
+<a class="text-button vx-done" href="/home">Explore Vouch</a>
+
+<% } else if (state === 'unavailable') { %>
+<div class="vx-benefit vx-benefit--off">
+<p class="vx-state"><span class="vx-dot" aria-hidden="true"></span>Offer unavailable</p>
+<h1 id="vx-title" class="vx-benefit-title">We can't check this offer right now</h1>
+<p>Its details aren't available here at the moment, so it can't be saved yet. This isn't a pause by <%= name %>. Try again later.</p>
+</div>
+</div>
+<a class="button" href="/offers/<%= offer.token %>">Try again</a>
+<a class="button button--outline" href="<%= directions %>" target="_blank" rel="noopener">Directions<span class="visually-hidden"> (opens Google Maps)</span></a>
+<a class="text-button vx-done" href="/home">Explore Vouch</a>
+
+<% } else if (state === 'saved') { %>
+<div class="vx-benefit">
+<p class="vx-state vx-state--ok"><span class="vx-dot" aria-hidden="true"></span>Offer saved</p>
+<h1 id="vx-title" class="vx-benefit-title">Pay by <%= deadline %></h1>
+<p>That's 20 minutes from when you saved it. A qualifying payment at <%= name %> can earn you <%= amount %> credit.</p>
+</div>
+<%- include('partials/vouch-how', how) %>
+</div>
+<form method="POST" action="/scan" data-single-submit><input type="hidden" name="merchantId" value="<%= offer.merchantId %>"><button class="button" type="submit">Scan to pay at <%= name %></button></form>
+<a class="button button--outline" href="<%= directions %>" target="_blank" rel="noopener">Directions<span class="visually-hidden"> (opens Google Maps)</span></a>
+
+<% } else { %>
+<div class="vx-benefit">
+<% if (state === 'ended') { %><p class="vx-state"><span class="vx-dot" aria-hidden="true"></span>Saved window ended at <%= deadline %></p><% } %>
+<h1 id="vx-title" class="vx-benefit-title">You can earn <%= amount %> credit</h1>
+<p>Save the offer, then make a qualifying payment at <%= name %> within 20 minutes of saving.</p>
+<% if (senderReward > 0) { %><p><%= sender %> can earn $<%= senderReward.toFixed(2) %> credit too if you qualify.</p><% } %>
+</div>
+<%- include('partials/vouch-how', how) %>
+</div>
+<% if (replaces) { %><p class="vx-replace" role="note">You have a saved offer for <%= replaces.merchantName %>. Saving this one replaces it.</p><% } %>
+<form method="POST" action="/offers/<%= offer.token %>/claim" data-single-submit><button class="button" type="submit"><%= state === 'ended' ? 'Save again' : 'Save offer' %></button></form>
+<a class="button button--outline" href="<%= directions %>" target="_blank" rel="noopener">Directions<span class="visually-hidden"> (opens Google Maps)</span></a>
 <% } %>
 </section>
 <% } %>

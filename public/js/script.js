@@ -416,15 +416,20 @@ if (paymentForm) {
       const minimum = Number(eligibility.dataset.minimumSpend);
       const reward = Number(eligibility.dataset.rewardAmount).toFixed(2);
       const merchant = eligibility.dataset.merchantName;
+      // A saved Shared Vouch offer: its fixed amount, and not subject to the once-daily rule.
+      const shared = eligibility.dataset.sharedFrom !== undefined;
+      const sharedLabel = 'Shared Vouch' + (eligibility.dataset.sharedFrom ? ' from ' + eligibility.dataset.sharedFrom : '');
       eligibility.classList.toggle('is-ineligible', valid && amount < minimum);
       if (!valid) {
-        eligibility.textContent = 'Earn $' + reward + ' ' + merchant + ' Vouch Credit. Once daily · Spend $' + minimum.toFixed(2) + '+ and keep at least $1 paid with NETS.';
+        eligibility.textContent = shared
+          ? sharedLabel + ': earn $' + reward + ' ' + merchant + ' Vouch Credit · Spend $' + minimum.toFixed(2) + '+ and keep at least $1 paid with NETS.'
+          : 'Earn $' + reward + ' ' + merchant + ' Vouch Credit. Once daily · Spend $' + minimum.toFixed(2) + '+ and keep at least $1 paid with NETS.';
       } else if (amount < minimum) {
         eligibility.textContent = "This payment won't earn Vouch Credit. Minimum spend is $" + minimum.toFixed(2) + '.';
       } else if (paid < 1) {
         eligibility.textContent = "This payment won't earn Vouch Credit. Keep at least $1 paid with NETS.";
       } else {
-        eligibility.textContent = "You'll earn $" + reward + ' ' + merchant + ' Vouch Credit.';
+        eligibility.textContent = "You'll earn $" + reward + ' ' + merchant + ' Vouch Credit' + (shared ? ' (' + sharedLabel + ').' : '.');
       }
     }
   }
@@ -432,35 +437,85 @@ if (paymentForm) {
   updateTotal();
 }
 
-// Every share action uses the same claimable Vouch link.
+// Every share action uses the same Vouch link and the same words (data-share-text, set by the server).
+// Native sharing where the browser has it; WhatsApp and Telegram open their share pages; Copy link
+// copies. If copying is blocked, the link is shown selected so it can be copied by hand. Cancelling
+// any of these changes nothing: the Vouch was already created before this page loaded.
 const shareGrid = document.querySelector('[data-share-path]');
 if (shareGrid) {
-  async function copyShareLink(link) {
+  const shareLink = new URL(shareGrid.dataset.sharePath, window.location.origin).href;
+  const shareText = shareGrid.dataset.shareText || ('I Vouched for ' + shareGrid.dataset.shareMerchant + ' on Vouch.');
+  const shareStatus = shareGrid.querySelector('.share-status');
+  const say = function(message) {
+    if (!shareStatus) return;
+    shareStatus.removeAttribute('data-idle');
+    shareStatus.textContent = message;
+  };
+  function showLinkToCopy() {
+    const box = shareGrid.querySelector('[data-share-fallback]');
+    const input = shareGrid.querySelector('[data-share-fallback-input]');
+    if (!box || !input) return;
+    input.value = shareLink;
+    box.hidden = false;
+    input.focus();
+    input.select();
+    say('Copy the link below to share it.');
+  }
+  async function copyShareLink() {
     try {
-      await navigator.clipboard.writeText(link);
-    } catch (error) {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(shareLink);
+        return true;
+      }
+    } catch (error) { /* fall through to the older copy method */ }
+    try {
       const input = document.createElement('textarea');
-      input.value = link; input.setAttribute('readonly', ''); input.style.position = 'fixed'; input.style.opacity = '0';
-      document.body.appendChild(input); input.select(); document.execCommand('copy'); input.remove();
+      input.value = shareLink; input.setAttribute('readonly', ''); input.style.position = 'fixed'; input.style.opacity = '0';
+      document.body.appendChild(input); input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      return Boolean(copied);
+    } catch (error) {
+      return false;
     }
+  }
+  async function copyOrShow(doneMessage) {
+    if (await copyShareLink()) say(doneMessage);
+    else showLinkToCopy();
   }
   shareGrid.addEventListener('click', async function(event) {
     const button = event.target.closest('[data-share-platform]');
     if (!button) return;
-    const link = new URL(shareGrid.dataset.sharePath, window.location.origin).href;
-    const text = 'I Vouched for ' + shareGrid.dataset.shareMerchant + ' on NETS Vouch. Claim the offer: ';
     const platform = button.dataset.sharePlatform;
-    if (platform === 'copy') {
-      await copyShareLink(link);
-    } else {
-      const shareUrl = platform === 'whatsapp'
-        ? 'https://wa.me/?text=' + encodeURIComponent(text + link)
-        : 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(text);
-      const opened = window.open(shareUrl, '_blank', 'noopener,noreferrer');
-      if (!opened) await copyShareLink(link);
+    if (platform === 'native') {
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: shareGrid.dataset.shareTitle || 'Vouch', text: shareText, url: shareLink });
+          // The promise only says the link reached the chosen app, not that a friend received it.
+          say('Link passed to your chosen app. Your Vouch stays saved.');
+        } catch (error) {
+          if (error && error.name === 'AbortError') say('Sharing cancelled. Your Vouch is still saved.');
+          else await copyOrShow('Sharing isn\u2019t available here, so the link was copied.');
+        }
+      } else {
+        await copyOrShow('Link copied. Paste it to a friend.');
+      }
+      return;
     }
-    const status = document.querySelector('.share-status');
-    status.textContent = platform === 'copy' ? 'Link copied' : 'Share ready — link copied as backup';
+    if (platform === 'copy') {
+      await copyOrShow('Link copied.');
+      return;
+    }
+    const shareUrl = platform === 'whatsapp'
+      ? 'https://wa.me/?text=' + encodeURIComponent(shareText + ' ' + shareLink)
+      : 'https://t.me/share/url?url=' + encodeURIComponent(shareLink) + '&text=' + encodeURIComponent(shareText);
+    // Opened without the 'noopener' feature (which makes window.open return null even on success),
+    // then detached from this page by hand.
+    const opened = window.open(shareUrl, '_blank');
+    if (opened) { try { opened.opener = null; } catch (error) { /* already detached */ } }
+    // Opening the app's page is not a share: the message is sent (or not) over there.
+    if (opened) say((platform === 'whatsapp' ? 'WhatsApp' : 'Telegram') + ' opened in a new tab. Send the message there.');
+    else await copyOrShow('Couldn\u2019t open the app, so the link was copied.');
   });
 }
 

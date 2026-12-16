@@ -395,7 +395,8 @@ test('JOURNEY 4: share, claim, wrong merchant does not redeem, right merchant re
   const receiver = visitor();
   await receiver.request('/demo/identity', { userId: 'darren' });
   const opened = await receiver.request(offerPath);
-  assert.match(opened.html, /Claim offer/);
+  assert.match(opened.html, />Save offer</);
+  assert.match(opened.html, /Saving doesn't add credit by itself/);
   assert.ok(!opened.html.includes('$7.20'));
   assert.equal((await receiver.request(offerPath + '/claim', {})).location, offerPath);
   let claim = (await receiver.demo()).activeVouchClaim;

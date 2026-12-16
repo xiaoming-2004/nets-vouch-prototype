@@ -245,7 +245,8 @@ test('Smart Match Scan accepts actual amount, merchant credit and optional Vouch
   const share = await v.request('/vouch/' + transaction.id + '/success');
   assert.match(share.html, /WhatsApp/);
   assert.match(share.html, /Telegram/);
-  assert.match(share.html, /Copy Link/);
+  assert.match(share.html, /Copy link/);
+  assert.match(share.html, />Share with a friend</);
   const vouches = await v.request('/profile/vouches');
   assert.match(vouches.html, /Payment-Verified/);
   assert.ok(!vouches.html.includes('Simulated verification'));
@@ -490,6 +491,10 @@ test('Shared Vouch claim rewards only after same-merchant payment without stacki
   await receiver.request('/scan/payment', { journeyId: claimedScan.id, amount: '4.80' });
   assert.equal(credit((await receiver.state()).demo, 'green-bowl'), .5);
 
+  // A Vouch from the same friend earns at a shop once every 30 days, so the redeemed link now shows
+  // "Already rewarded" and cannot be saved again. Clear that record to test the wrong-merchant rule alone.
+  assert.match((await receiver.request(offerPath)).html, /Credit earned/);
+  resetReferralCooldowns();
   const wrongMerchant = visitor();
   await wrongMerchant.request('/demo/identity', { userId: 'darren' });
   await wrongMerchant.request(offerPath + '/claim', {});
@@ -536,7 +541,8 @@ test('Shared Vouch claim expires after 20 minutes and stops redeeming as a refer
   await receiver.change(function(demo) { demo.activeVouchClaim.expiresAt = Date.now() - 1000; });
 
   const expiredView = await receiver.request(offerPath);
-  assert.match(expiredView.html, /expired/i);
+  assert.match(expiredView.html, /Saved window ended at/);
+  assert.match(expiredView.html, />Save again</);
 
   const scanned = await scan(receiver, 'green-bowl');
   await receiver.request('/scan/payment', { journeyId: scanned.id, amount: '6.00' });
@@ -570,12 +576,15 @@ test('Referral cooldown blocks repeated rewarded conversions for the same sender
   // Same sender, recipient and merchant try to farm a second rewarded referral straight away.
   const secondVouch = await payAndVouch('7.20');
   await receiver.request('/vouch/' + state.transactions[0].id, { action: 'skip' });
+  // The second link says so up front and cannot be saved, so nothing implies credit is coming.
+  assert.match((await receiver.request('/offers/' + secondVouch.shareToken)).html, /Already rewarded/);
   await receiver.request('/offers/' + secondVouch.shareToken + '/claim', {});
+  assert.equal((await receiver.state()).demo.activeVouchClaim.token, firstVouch.shareToken, 'the save was refused');
   const secondScan = await scan(receiver, 'green-bowl');
   await receiver.request('/scan/payment', { journeyId: secondScan.id, amount: '6.00' });
   state = (await receiver.state()).demo;
   assert.equal(state.transactions[0].source, 'DIRECT_SCAN');
-  assert.equal(state.activeVouchClaim.status, 'CLAIMED');
+  assert.equal(state.activeVouchClaim.status, 'REDEEMED');
 });
 
 test('Retired preorder routes are safe and active pages render', async function() {
