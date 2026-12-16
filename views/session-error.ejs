@@ -1,0 +1,17 @@
+<%- include('partials/start', { title: 'Please try again' }) %>
+<header class="page-heading">
+  <h1>We couldn’t save that</h1>
+  <p><%= payment ? 'Your payment isn’t confirmed yet. Trying again will not charge you twice.' : 'Your last step may not have been saved. Please try again in a moment.' %></p>
+</header>
+<% if (payment) { %>
+<form method="POST" action="/scan/payment" data-single-submit>
+<input type="hidden" name="journeyId" value="<%= payment.journeyId %>">
+<input type="hidden" name="amount" value="<%= payment.amount %>">
+<% if (payment.useCashback) { %><input type="hidden" name="useCashback" value="on"><% } %>
+<button class="button" type="submit">Try again<% if (payment.amount) { %> · $<%= payment.amount %><% } %></button>
+</form>
+<% } else { %>
+<a class="button" href="<%= retryUrl %>">Try again</a>
+<% } %>
+<p><a class="text-button" href="/home">Back to Home</a></p>
+<%- include('partials/end', { active: 'scan' }) %>

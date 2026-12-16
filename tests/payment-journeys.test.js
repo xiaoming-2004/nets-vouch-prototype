@@ -14,14 +14,16 @@ const assert = require('node:assert/strict');
 // One fake Upstash data set shared by every client the instances build.
 // ---------------------------------------------------------------------------
 const shared = new Map();
+// Test controls: hold one request inside its rewards read, or make session saves fail.
+const fault = { gate: null, failSessionSave: false, failSessionRead: false };
 function entry(key) {
   const e = shared.get(key);
   if (e && e.expiresAt && Date.now() > e.expiresAt) { shared.delete(key); return null; }
   return e || null;
 }
 class FakeUpstash {
-  async get(key) { const e = entry(key); return e ? e.value : null; }
-  async setex(key, seconds, value) { shared.set(key, { value: value, expiresAt: Date.now() + seconds * 1000 }); return 'OK'; }
+  async get(key) { if (fault.failSessionRead && key.startsWith('sess:')) throw new Error('store down'); const e = entry(key); return e ? e.value : null; }
+  async setex(key, seconds, value) { if (fault.failSessionSave && key.startsWith('sess:')) throw new Error('store down'); shared.set(key, { value: value, expiresAt: Date.now() + seconds * 1000 }); return 'OK'; }
   async set(key, value, options) {
     const o = options || {};
     if (o.nx && entry(key)) return null;
@@ -36,7 +38,7 @@ class FakeUpstash {
     if (Object.prototype.hasOwnProperty.call(e.value, field)) return 0;
     e.value[field] = value; shared.set(key, e); return 1;
   }
-  async hgetall(key) { const e = entry(key); return e ? Object.assign({}, e.value) : null; }
+  async hgetall(key) { if (fault.gate) { const gate = fault.gate; fault.gate = null; gate.reached(); await gate.release; } const e = entry(key); return e ? Object.assign({}, e.value) : null; }
   async hdel(key) { const e = entry(key); const fields = Array.from(arguments).slice(1); if (e) fields.forEach(function(f) { delete e.value[f]; }); return fields.length; }
   async mget() { return Array.from(arguments).map(function() { return null; }); }
 }
@@ -79,6 +81,7 @@ test.after(function() {
 test.beforeEach(function() {
   process.env.GOOGLE_PLACES_API_KEY = 'k';
   shared.clear();
+  fault.gate = null; fault.failSessionSave = false; fault.failSessionRead = false;
   instanceA.resetMerchantCampaigns(); instanceB.resetMerchantCampaigns();
   instanceA.simulateServerRestartForTest(); instanceB.simulateServerRestartForTest();
   global.fetch = realFetch;
@@ -530,4 +533,152 @@ test('an offer saved under the old short window is moved to a month from when it
   const claim = (await friend.demo()).activeVouchClaim;
   assert.equal(claim.status, 'CLAIMED');
   assert.equal(claim.expiresAt, instanceA.oneCalendarMonthAfter(Date.parse(claimedAt)));
+});
+
+// ---------------------------------------------------------------------------
+// Cross-instance races, leftover journeys and recovery.
+// ---------------------------------------------------------------------------
+const CAFE = 'vouch-demo-cafe';
+const delay = function(ms) { return new Promise(function(resolve) { setTimeout(resolve, ms); }); };
+
+// Starts a harmless request on one instance that has read the session and will save it afterwards.
+async function slowRequest(instance, b) {
+  await b.edit(function(demo) { demo.senderRewardsCheckedAt = 0; });
+  let reached; let open;
+  const atGate = new Promise(function(resolve) { reached = resolve; });
+  fault.gate = { reached: reached, release: new Promise(function(resolve) { open = resolve; }) };
+  const done = b.request(instance, '/health');
+  await atGate;
+  return async function(during) {
+    const pending = during();
+    await delay(150);
+    open();
+    await done;
+    return pending;
+  };
+}
+async function review(instance, b, merchantId) {
+  await b.request(instance, '/scan', { merchantId: merchantId });
+  return (await b.demo()).currentScanPayment;
+}
+
+test('race: an older request on another instance cannot erase the Home selection', async function() {
+  const { b, merchantId } = await smartMatchOn('A', [place('one', 'First Kitchen', 100)]);
+  const finish = await slowRequest('B', b);
+  await finish(function() { return b.request('A', '/recommendation/accept', { merchantId: merchantId }); });
+  assert.equal((await b.demo()).paymentSelection.merchant.id, merchantId);
+  assert.match((await b.request('B', '/scan')).html, /First Kitchen/);
+});
+
+test('race: an older request cannot erase the payment review, so Pay now completes', async function() {
+  const b = browser();
+  await b.request('A', '/scan');
+  const finish = await slowRequest('B', b);
+  const journey = await finish(function() { return review('A', b, CAFE); });
+  assert.ok(journey);
+  const paid = await b.request('B', '/scan/payment', { journeyId: journey.id, amount: '6.00' });
+  assert.match(paid.location, /^\/payment-success\/tx-/);
+});
+
+test('simultaneous Pay taps on two instances record one payment and open one receipt', async function() {
+  const b = browser();
+  await b.request('A', '/scan');
+  const journey = await review('A', b, CAFE);
+  const form = { journeyId: journey.id, amount: '6.00' };
+  // The first tap is held mid-request on B while two more arrive on A.
+  await b.edit(function(demo) { demo.senderRewardsCheckedAt = 0; });
+  let reached; let open;
+  const atGate = new Promise(function(resolve) { reached = resolve; });
+  fault.gate = { reached: reached, release: new Promise(function(resolve) { open = resolve; }) };
+  const held = b.request('B', '/scan/payment', form);
+  await atGate;
+  const others = [b.request('A', '/scan/payment', form), b.request('A', '/scan/payment', form)];
+  await delay(150);
+  open();
+  const results = await Promise.all([held].concat(others));
+  assert.match(results[0].location, /^\/payment-success\/tx-/);
+  assert.equal(new Set(results.map(function(r) { return r.location; })).size, 1);
+  assert.equal((await b.demo()).transactions.length, 1);
+  assert.equal((await b.demo()).vouchCredits[CAFE], 0.8);
+});
+
+test('after a café payment left without Done, a Home pick is what gets paid; receipt, Activity and credit agree', async function() {
+  const { b, merchantId } = await smartMatchOn('A', [place('one', 'First Kitchen', 100)]);
+  const cafe = await review('A', b, CAFE);
+  await b.request('B', '/scan/payment', { journeyId: cafe.id, amount: '6.00' });
+  await b.request('B', '/home');
+  await b.request('A', '/recommendation/accept', { merchantId: merchantId });
+  const scan = await b.request('B', '/scan');
+  assert.equal(scan.status, 200);
+  assert.match(scan.html, /First Kitchen/);
+  const journey = await review('B', b, merchantId);
+  assert.equal(journey.merchantId, merchantId);
+  assert.match((await b.request('A', '/scan/payment?m=' + merchantId)).html, /First Kitchen/);
+  assert.equal((await b.demo()).currentScanPayment.id, journey.id, 'a reload keeps the same payment attempt');
+  const paid = await b.request('A', '/scan/payment', { journeyId: journey.id, amount: '7.00' });
+  assert.match((await b.request('B', paid.location)).html, /First Kitchen/);
+  assert.match((await b.request('B', '/profile/activity')).html, /First Kitchen/);
+  assert.match((await b.request('B', '/profile/rewards')).html, /Vouch Demo Caf/);
+  assert.equal((await b.demo()).recommendationAccepted, false, 'Home offers Choose this again after paying');
+});
+
+test('choose A, go back, choose B: B is paid and the old A form pays nothing', async function() {
+  const { b, merchantId } = await smartMatchOn('A', [place('one', 'First Kitchen', 100), place('two', 'Second Kitchen', 200)]);
+  await b.request('A', '/recommendation/accept', { merchantId: merchantId });
+  const first = await review('A', b, merchantId);
+  await b.request('B', '/recommendation/reject', { merchantId: merchantId, reason: 'not-in-mood' });
+  const second = cardId((await b.request('B', '/smart-match/result', ORIGIN)).html);
+  assert.notEqual(second, merchantId);
+  await b.request('A', '/recommendation/accept', { merchantId: second });
+  const journey = await review('B', b, second);
+  const stale = await b.request('A', '/scan/payment', { journeyId: first.id, amount: '6.00' });
+  assert.equal(stale.location, '/scan/payment?error=stale');
+  assert.match((await b.request('A', stale.location)).html, /out of date, so nothing was paid[\s\S]*/);
+  const current = (await b.request('A', '/scan/payment')).html;
+  assert.ok(decode(current).includes(journey.merchantName) && !current.includes('First Kitchen'));
+  assert.equal((await b.demo()).transactions.length, 0);
+  await b.request('A', '/scan/payment', { journeyId: journey.id, amount: '6.00' });
+  assert.equal((await b.demo()).transactions[0].merchantId, second);
+});
+
+test('a rejected amount is kept and explained', async function() {
+  const b = browser();
+  await b.request('A', '/scan');
+  const journey = await review('A', b, CAFE);
+  const bad = await b.request('B', '/scan/payment', { journeyId: journey.id, amount: '12.345' });
+  assert.equal(bad.location, '/scan/payment?error=amount');
+  const page = (await b.request('A', bad.location)).html;
+  assert.match(page, /value="12\.345"/);
+  assert.match(page, /no more than two decimal places/);
+});
+
+test('a failed session save shows recovery, records nothing, and the retry pays once', async function() {
+  const b = browser();
+  await b.request('A', '/scan');
+  const journey = await review('A', b, CAFE);
+  fault.failSessionSave = true;
+  const failed = await b.request('A', '/scan/payment', { journeyId: journey.id, amount: '6.00' });
+  assert.equal(failed.status, 503);
+  assert.match(failed.html, /Try again/);
+  assert.match(failed.html, /name="amount" value="6\.00"/);
+  const tap = await b.request('A', '/scan', { merchantId: CAFE });
+  assert.equal(tap.status, 503);
+  fault.failSessionSave = false;
+  assert.equal((await b.demo()).transactions.length, 0);
+  const paid = await b.request('B', '/scan/payment', { journeyId: journey.id, amount: '6.00' });
+  assert.match(paid.location, /^\/payment-success\/tx-/);
+  assert.equal((await b.demo()).transactions.length, 1);
+});
+
+test('an unreadable session store shows recovery and keeps the amount, never the QR or another merchant', async function() {
+  const b = browser();
+  await b.request('A', '/scan');
+  const journey = await review('A', b, CAFE);
+  fault.failSessionRead = true;
+  const failed = await b.request('B', '/scan/payment', { journeyId: journey.id, amount: '6.00' });
+  assert.equal(failed.status, 503);
+  assert.match(failed.html, /name="amount" value="6\.00"/);
+  assert.equal((await b.request('A', '/scan')).status, 503);
+  fault.failSessionRead = false;
+  assert.match((await b.request('B', '/scan/payment', { journeyId: journey.id, amount: '6.00' })).location, /^\/payment-success\/tx-/);
 });

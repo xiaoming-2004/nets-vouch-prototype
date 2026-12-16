@@ -127,7 +127,7 @@ test('invalid and over-precision amounts cannot create payments, rewards or anal
 test('scan and payment need a valid merchant and current attempt; no implicit merchant fallback', async function() {
   const v = visitor();
   assert.equal((await v.request('/scan/payment')).location, '/scan');
-  assert.equal((await v.request('/scan/payment', { journeyId: 'stale', amount: '6.00' })).location, '/scan');
+  assert.equal((await v.request('/scan/payment', { journeyId: 'stale', amount: '6.00' })).location, '/scan?error=stale');
   for (const merchantId of [undefined, '', 'missing-merchant', '__proto__']) {
     const body = merchantId === undefined ? {} : { merchantId: merchantId };
     const result = await v.request('/scan', body);
@@ -301,7 +301,7 @@ test('global reset invalidates stale payment, receipt, Vouch and claim actions a
   await darren.request('/demo/identity', { userId: 'darren' });
   const staleScan = await startScan(jia, 'green-bowl');
   await darren.request('/reset-demo', {});
-  assert.equal((await jia.request('/scan/payment', { journeyId: staleScan.id, amount: '6.00' })).location, '/scan');
+  assert.equal((await jia.request('/scan/payment', { journeyId: staleScan.id, amount: '6.00' })).location, '/scan?error=stale');
   assert.deepEqual((await jia.state()).transactions, []);
 
   const paid = await pay(jia, 'green-bowl', '6.00');

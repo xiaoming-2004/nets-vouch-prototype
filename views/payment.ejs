@@ -5,7 +5,7 @@
 <% if (error) { %><p class="error" role="alert"><%= error %></p><% } %>
 <form method="POST" action="/scan/payment" data-payment data-balance="<%= merchantCredit %>" data-amount="">
 <input type="hidden" name="journeyId" value="<%= journey.id %>">
-<label class="pay-amount-block"><span class="eyebrow">You're paying</span><span class="amount-input"><span>$</span><input name="amount" type="text" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxlength="7" placeholder="0.00" required aria-label="Purchase amount in dollars" value="<%= journey.enteredAmount || '' %>"></span></label>
+<label class="pay-amount-block"><span class="eyebrow">You're paying</span><span class="amount-input"><span>$</span><input name="amount" type="text" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxlength="7" placeholder="0.00" required aria-label="Purchase amount in dollars" value="<%= journey.amountDraft || journey.enteredAmount || '' %>"></span></label>
 <% if (merchantCredit > 0) { %><label class="credit-toggle"><span><strong><%= journey.merchantName %> Vouch Credit</strong><small>$<%= merchantCredit.toFixed(2) %> available · use only at <%= journey.merchantName %></small></span><span class="switch"><input type="checkbox" name="useCashback"><span class="switch-track"></span></span></label><% } %>
 <div class="pay-summary">
 <div class="line"><span>Purchase amount</span><strong data-purchase-amount>$0.00</strong></div>

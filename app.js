@@ -71,6 +71,23 @@ app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Registered before the session middleware, so this end() runs AFTER express-session has saved: the
+// cross-instance session lock is released before the response completes (a serverless function may be
+// frozen as soon as it does).
+app.use(function(req, res, next) {
+  const end = res.end;
+  res.end = function() {
+    const unlock = res.locals && res.locals.unlockSession;
+    if (!unlock) return end.apply(this, arguments);
+    const response = this;
+    const args = arguments;
+    res.locals.unlockSession = null;
+    unlock().then(function() { end.apply(response, args); });
+    return this;
+  };
+  next();
+});
+
 // Configure session
 // One Upstash Redis client (when configured) shared by the session store and the dietary-evidence
 // research store. Without it: MemoryStore sessions and memory-only research evidence.
@@ -940,6 +957,13 @@ function getRewardCredits(demo) {
   discoveredMerchants.forEach(function(merchant) {
     const amount = getMerchantCredit(demo, merchant.id);
     if (amount > 0) credits.push({ merchantId: merchant.id, merchantName: merchant.merchantName, amount: amount });
+  });
+  // A discovered merchant this instance has never seen is still named by the visitor's own payment.
+  demo.transactions.forEach(function(transaction) {
+    const amount = getMerchantCredit(demo, transaction.merchantId);
+    if (amount > 0 && !credits.some(function(credit) { return credit.merchantId === transaction.merchantId; })) {
+      credits.push({ merchantId: transaction.merchantId, merchantName: transaction.merchantName, amount: amount });
+    }
   });
   return credits;
 }
@@ -3664,6 +3688,55 @@ function savedOfferSummary(demo) {
 // spent request budget is saved. A safety timeout guarantees the queue can never stay blocked.
 const sessionQueues = new Map();
 const SESSION_QUEUE_SAFETY_MS = 15000;
+
+// The queue above only orders requests inside ONE instance, and a session is saved whole. On Vercel an
+// older request finishing on another instance would overwrite a newer selection, review or payment, so a
+// short shared lock serialises each session across instances too.
+const SESSION_LOCK_TTL_MS = 20000;
+const SESSION_LOCK_RETRY_MS = 60;
+async function lockSession(sessionId) {
+  if (!upstashRedis) return null;
+  const key = 'lock:sess:' + sessionId;
+  const owner = randomUUID();
+  // Waiting past the TTL means a holder that died can never fail the next request.
+  const giveUpAt = Date.now() + SESSION_LOCK_TTL_MS + 2000;
+  for (;;) {
+    const result = await upstashRedis.set(key, owner, { nx: true, px: SESSION_LOCK_TTL_MS });
+    if (result === 'OK' || result === true) break;
+    if (Date.now() >= giveUpAt) throw new Error('Session is busy');
+    await new Promise(function(resolve) { setTimeout(resolve, SESSION_LOCK_RETRY_MS); });
+  }
+  let released = null;
+  return function unlock() {
+    if (!released) {
+      released = (async function() {
+        try { if (await upstashRedis.get(key) === owner) await upstashRedis.del(key); }
+        catch (error) { console.error('session unlock failed:', error && error.name); }
+      }());
+    }
+    return released;
+  };
+}
+
+// Shown instead of carrying on with state that could not be read or saved. A payment keeps its amount and
+// its journey ID, so trying again can never charge twice.
+function sessionRecovery(req, res) {
+  const body = req.body || {};
+  const payment = req.method === 'POST' && req.path === '/scan/payment' && typeof body.journeyId === 'string';
+  res.status(503).set('Cache-Control', 'no-store').render('session-error', {
+    payment: payment ? { journeyId: body.journeyId, amount: String(body.amount || ''), useCashback: body.useCashback === 'on' } : null,
+    retryUrl: req.method === 'GET' ? req.originalUrl : '/scan'
+  });
+}
+
+function saveSession(req) {
+  return new Promise(function(resolve) {
+    req.session.save(function(error) {
+      if (error) console.error('session save failed:', error && error.name);
+      resolve(!error);
+    });
+  });
+}
 app.use(function(req, res, next) {
   const key = req.sessionID;
   if (!sessionQueues.has(key)) sessionQueues.set(key, []);
@@ -3674,9 +3747,11 @@ app.use(function(req, res, next) {
   function run() {
     let released = false;
     let safety = null;
+    let unlock = null;
     function release() {
       if (released) return;
       released = true;
+      if (unlock) unlock();
       if (safety) clearTimeout(safety);
       queue.shift();
       if (queue.length) queue[0]();
@@ -3700,7 +3775,17 @@ app.use(function(req, res, next) {
       if (typeof safety.unref === 'function') safety.unref();
       if (ended) Promise.resolve(saving).then(release);
     });
-    req.session.reload(function() {
+    lockSession(key).then(function(acquired) {
+      unlock = acquired;
+      res.locals.unlockSession = acquired;
+      req.session.reload(reloaded);
+    }).catch(function(error) {
+      console.error('session lock failed:', error && error.message);
+      sessionRecovery(req, res);
+    });
+    function reloaded(error) {
+      // A new session has nothing to reload; any other failure would leave state read before the lock.
+      if (error && error.message !== 'failed to load session') return sessionRecovery(req, res);
       initialiseDemoSession(req);
       const originalSave = req.session.save;
       req.session.save = function(callback) {
@@ -3710,12 +3795,23 @@ app.use(function(req, res, next) {
         });
         return this;
       };
+      // A redirect after a change must not overtake the save, or hide that it failed.
+      if (req.method === 'POST') {
+        const redirect = res.redirect;
+        res.redirect = function() {
+          const args = arguments;
+          saveSession(req).then(function(saved) {
+            if (saved) redirect.apply(res, args);
+            else sessionRecovery(req, res);
+          });
+        };
+      }
       collectSenderRewardsForRequest(req, function() {
         res.locals.demoUser = req.session.demo.user;
         res.set('Cache-Control', 'no-store');
         next();
       });
-    });
+    }
   }
 });
 
@@ -4317,8 +4413,9 @@ const PAYMENT_SELECTION_TTL_MS = 30 * 60 * 1000;
 function selectPaymentMerchant(demo, merchant, source) {
   demo.paymentSelection = { merchant: stripOriginFields(merchant), source: source, selectedAt: Date.now() };
   // A review left open for a DIFFERENT merchant is dropped, so switching merchants never pays the old one.
+  // So is a finished journey (left without Done or Vouch): it would answer Scan with the old receipt.
   const pending = demo.currentScanPayment;
-  if (pending && pending.status === 'MERCHANT_FOUND' && pending.merchantId !== merchant.id) demo.currentScanPayment = null;
+  if (pending && (pending.status !== 'MERCHANT_FOUND' || pending.merchantId !== merchant.id)) demo.currentScanPayment = null;
 }
 
 function claimMerchant(demo, claim) {
@@ -4426,6 +4523,7 @@ app.get('/scan', function(req, res) {
   const errorMessages = {
     invalid: 'We couldn’t find that merchant. Choose again from Home, or pay the demo merchant below.',
     expired: 'Your merchant selection expired. Choose again from Home, or pay the demo merchant below.',
+    stale: 'That payment screen was out of date, so nothing was paid. Check the merchant below.',
     offer: 'Please choose a merchant again from Home, or pay the demo merchant below.'
   };
   res.render('scan', {
@@ -4444,7 +4542,7 @@ app.post('/scan', function(req, res) {
   const merchant = resolved.merchant;
   if (req.body.campaignId && req.body.campaignId !== merchant.id + '-campaign') return res.redirect('/scan?error=invalid');
   const existing = demo.currentScanPayment;
-  if (existing && existing.status === 'PAID') return res.redirect('/vouch/' + existing.transactionId);
+  if (existing && existing.status === 'PAID' && existing.merchantId === merchant.id) return res.redirect('/vouch/' + existing.transactionId);
   if (existing && existing.status === 'MERCHANT_FOUND' && existing.merchantId === merchant.id) return res.redirect('/scan/payment');
   const campaign = paymentCampaign(demo, merchant);
   demo.currentScanPayment = newScanJourney(merchant, resolved.source);
@@ -4463,6 +4561,7 @@ app.get('/scan/payment', async function(req, res) {
     paymentCampaign(demo, resolved.merchant);
     scan = newScanJourney(resolved.merchant, resolved.source);
     demo.currentScanPayment = scan;
+    if (!await saveSession(req)) return sessionRecovery(req, res);
   }
 
   if (!scan || scan.status === 'COMPLETE') return res.redirect('/scan');
@@ -4479,7 +4578,8 @@ app.get('/scan/payment', async function(req, res) {
     campaign: findCampaignForMerchant({ id: scan.merchantId }, demo),
     sharedClaim: sharedClaim,
     dailyRewardEarned: hasEarnedNormalRewardToday(demo, scan.merchantId) && !sharedClaim,
-    error: req.query.error === 'amount' ? 'Enter $0.01–$1,000 with no more than two decimal places.' : null });
+    error: req.query.error === 'amount' ? 'Enter $0.01–$1,000 with no more than two decimal places.' :
+      req.query.error === 'stale' ? 'That payment screen was out of date, so nothing was paid. Check the merchant below.' : null });
 });
 app.post('/scan/payment', async function(req, res) {
   const demo = req.session.demo;
@@ -4493,14 +4593,21 @@ app.post('/scan/payment', async function(req, res) {
     }
   }
   const scan = demo.currentScanPayment;
-  if (!scan || req.body.journeyId !== scan.id) return res.redirect('/scan');
+  // An out-of-date screen pays nothing, and says so.
+  if (!scan || req.body.journeyId !== scan.id) {
+    return res.redirect(scan && scan.status === 'MERCHANT_FOUND' ? '/scan/payment?error=stale' : '/scan?error=stale');
+  }
   if (scan.transactionId) {
     const existingTransaction = getOwnedTransaction(demo, scan.transactionId);
     if (!existingTransaction) return transactionNotFound(res);
     return res.redirect(receiptUrl(existingTransaction));
   }
   const amount = parsePaymentAmount(req.body.amount);
-  if (amount === null) return res.redirect('/scan/payment?error=amount');
+  if (amount === null) {
+    scan.amountDraft = String(req.body.amount || '').slice(0, 12);
+    return res.redirect('/scan/payment?error=amount');
+  }
+  delete scan.amountDraft;
   scan.enteredAmount = amount;
   // The 30-day sender/friend/merchant record is RESERVED atomically before the payment is recorded,
   // so two payments racing in different sessions or instances cannot both earn the Shared Vouch
@@ -4530,6 +4637,16 @@ app.post('/scan/payment', async function(req, res) {
   }
   // The selection has been paid: the next Scan starts from the sample merchant.
   if (demo.paymentSelection && demo.paymentSelection.merchant && demo.paymentSelection.merchant.id === scan.merchantId) demo.paymentSelection = null;
+  // Home offers "Choose this" again rather than "Scan when you arrive" for a visit already paid.
+  if (demo.selectedMerchantId === scan.merchantId) demo.recommendationAccepted = false;
+  // The payment must be saved before anything about it is written to the shared store or promised.
+  if (!await saveSession(req)) {
+    if (reservation && transaction.referral) {
+      try { await sharedVouchStore.releaseReferral(reservation.key, reservation.at); }
+      catch (error) { logDiscovery('Shared Vouch referral reservation could not be released; it stays in place'); }
+    }
+    return sessionRecovery(req, res);
+  }
   await persistReferral(transaction);
   res.redirect(receiptUrl(transaction));
 });
@@ -4681,6 +4798,7 @@ app.post('/offers/:token/claim', async function(req, res) {
       link: offer, transactionId: null
     };
     if (!stillValid) view.campaign.metrics.sharedVouchClaims += 1;
+    if (demo.currentScanPayment && demo.currentScanPayment.status === 'PAID') demo.currentScanPayment = null;
     retainSessionForSavedOffers(req);
   }
   res.redirect('/offers/' + encodeURIComponent(offer.token));
@@ -5313,6 +5431,13 @@ app.post('/reset-demo', async function(req, res) {
 });
 
 // Start server. Export the app and demo factory for local automated tests.
+// A session store that cannot be read (or any other failure) gets the same recovery page, never a stack trace.
+app.use(function(error, req, res, next) {
+  if (error.status && error.status < 500) return next(error);
+  console.error('request failed:', error && error.name);
+  if (!res.headersSent) sessionRecovery(req, res);
+});
+
 if (require.main === module) {
   app.listen(PORT, function() {
     console.log('NETS Vouch AI running on http://localhost:' + PORT);
