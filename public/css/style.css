@@ -237,6 +237,11 @@ fieldset.field>legend.field-label+* { clear:both; }
 .matching h2 { font-size:19px; margin-bottom:6px; transition:opacity .2s; }
 .matching p { color:var(--text-2); font-size:13.5px; margin-bottom:22px; }
 .matching-spinner { width:38px; height:38px; margin-bottom:20px; border-radius:50%; border:3px solid var(--nets-red-soft); border-top-color:var(--nets-red); animation:spin .8s linear infinite; }
+/* The previous card while its replacement loads: clearly stale and not actionable (it is also inert). */
+.match-card.is-stale { opacity:.42; filter:saturate(.5); pointer-events:none; user-select:none; transition:opacity .15s ease; }
+.match-refresh { display:flex; align-items:center; justify-content:center; gap:8px; margin:0 0 8px; min-height:24px; font-size:13px; font-weight:650; color:var(--text-2); }
+.match-refresh .matching-spinner { width:14px; height:14px; margin:0; border-width:2px; flex-shrink:0; }
+@media (prefers-reduced-motion: reduce) { .match-card.is-stale { transition:none; } }
 .matching-dots { display:flex; gap:7px; margin-bottom:24px; }
 .matching-dots i { width:8px; height:8px; background:var(--nets-red); border-radius:50%; animation:pulse 1s infinite alternate; }
 .matching-dots i:nth-child(2) { animation-delay:.15s; }

@@ -21,9 +21,13 @@ function createBudget(totalMs, label) {
     startedAt: startedAt,
     deadline: startedAt + totalMs,
     signal: controller.signal,
-    trace: { providers: {}, deadlineHit: false, notes: [] },
-    remaining: function() { return Math.max(0, this.deadline - Date.now()); },
+    trace: { providers: {}, deadlineHit: false, notes: [], timings: [] },
+    cancelled: false,
+    remaining: function() { return this.cancelled ? 0 : Math.max(0, this.deadline - Date.now()); },
     elapsed: function() { return Date.now() - this.startedAt; },
+    // The client went away (a newer search replaced this one): outstanding provider calls are aborted
+    // and no new call starts. Work already paid for is still recorded by the caller.
+    cancel: function() { if (this.cancelled) return; this.cancelled = true; clearTimeout(timer); controller.abort(); },
     finish: function() { clearTimeout(timer); }
   };
 }
@@ -65,6 +69,17 @@ function traceNote(text) {
   if (budget && budget.trace.notes.length < 40) budget.trace.notes.push(text);
 }
 
+// A named stage duration (milliseconds only) for the development timing line.
+function recordTiming(name, ms) {
+  const budget = currentBudget();
+  if (budget && budget.trace.timings.length < 40) budget.trace.timings.push({ name: name, ms: Math.max(0, Math.round(ms)) });
+}
+
+async function timed(name, fn) {
+  const startedAt = Date.now();
+  try { return await fn(); } finally { recordTiming(name, Date.now() - startedAt); }
+}
+
 function markDeadlineHit(where) {
   const budget = currentBudget();
   if (!budget) return;
@@ -74,4 +89,4 @@ function markDeadlineHit(where) {
 
 module.exports = { createBudget: createBudget, runWithBudget: runWithBudget, currentBudget: currentBudget,
   callTimeout: callTimeout, withBudgetSignal: withBudgetSignal, recordProviderCall: recordProviderCall,
-  traceNote: traceNote, markDeadlineHit: markDeadlineHit };
+  traceNote: traceNote, markDeadlineHit: markDeadlineHit, recordTiming: recordTiming, timed: timed };

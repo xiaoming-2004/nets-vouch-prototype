@@ -176,11 +176,27 @@ const matchRegion = document.querySelector('[data-match-region]');
 
 // The visitor's origin lives ONLY in this page's memory. It is posted in the body of each active
 // discovery request and is never stored by the server, put in a URL, or written to storage.
-//   { latitude, longitude, accuracy }  - the device position, or  { demo: true } - the demo location.
+//   { latitude, longitude, accuracy, acquiredAt }  - the device position, or  { demo: true } - the demo location.
 let browserOrigin = null;
 let pendingOrigin = null;
 // Curated fictional merchants are used ONLY after an explicit tap on "Use demo merchants" (page memory only).
 let demoMerchantsChosen = false;
+// Within this open page a position is reused for this long, if it is accurate enough (or the visitor chose an
+// approximate one). Nothing about the location outlives the page.
+const ORIGIN_REUSE_MS = 2 * 60 * 1000;
+
+function originIsRecent() {
+  if (!browserOrigin) return false;
+  if (browserOrigin.demo) return true;
+  return Date.now() - browserOrigin.acquiredAt < ORIGIN_REUSE_MS && (browserOrigin.accuracy <= 1000 || browserOrigin.approximateChosen === true);
+}
+
+// Only what the server needs: never the acquisition time or page-only flags.
+function originPayload() {
+  if (!browserOrigin) return {};
+  if (browserOrigin.demo) return { demo: true };
+  return { latitude: browserOrigin.latitude, longitude: browserOrigin.longitude, accuracy: browserOrigin.accuracy };
+}
 
 // Asks the device for its CURRENT position - never a cached one (maximumAge: 0). Resolves the
 // coordinates and accuracy, or null on any failure. Never guesses a location on the user's behalf.
@@ -190,7 +206,7 @@ function requestCurrentPosition() {
     navigator.geolocation.getCurrentPosition(function(position) {
       smartMatchDebug('geolocation success (accuracy: ' + Math.round(position.coords.accuracy) + 'm)');
       resolve({ latitude: position.coords.latitude, longitude: position.coords.longitude,
-        accuracy: Math.round(position.coords.accuracy) });
+        accuracy: Math.round(position.coords.accuracy), acquiredAt: Date.now() });
     }, function() { smartMatchDebug('geolocation denied/failed'); resolve(null); }, {
       enableHighAccuracy: true, maximumAge: 0, timeout: 10000
     });
@@ -199,7 +215,7 @@ function requestCurrentPosition() {
 
 // 'ready' | 'needed' (no position) | 'imprecise' (accuracy worse than 1,000 m: the visitor chooses).
 async function prepareOrigin(forceNew) {
-  if (browserOrigin && !forceNew) return 'ready';
+  if (originIsRecent() && !forceNew) return 'ready';
   const position = await requestCurrentPosition();
   if (!position) return 'needed';
   if (position.accuracy > 1000) { pendingOrigin = position; return 'imprecise'; }
@@ -275,45 +291,96 @@ function useDemoLocation() {
   loadMatch(false);
 }
 
+// The card on screen while a replacement loads: visibly stale and impossible to act on (inert), with one
+// short status line. Without a card, the lightweight skeleton is shown instead.
+function markCardStale(again) {
+  const card = matchRegion && matchRegion.querySelector('.match-card');
+  if (!card) return false;
+  closeOpenSheets(null, false);
+  card.classList.add('is-stale');
+  card.setAttribute('inert', '');
+  card.setAttribute('aria-hidden', 'true');
+  if (!matchRegion.querySelector('[data-match-refresh]')) {
+    matchRegion.insertAdjacentHTML('afterbegin', '<p class="match-refresh" role="status" data-match-refresh><span class="matching-spinner" aria-hidden="true"></span>' +
+      (again ? 'Finding something better…' : 'Finding nearby places…') + '</p>');
+  }
+  return true;
+}
+
+function setLoadingNote(text) {
+  const sub = matchRegion && matchRegion.querySelector('[data-matching-sub]');
+  if (sub) sub.textContent = text;
+}
+
+// Only the newest search may change the screen: an older reply is dropped and its request aborted.
+let matchGeneration = 0;
+let matchController = null;
+const PREPARE_WAIT_CAP_MS = 7000;
+
 async function loadMatch(again, extra) {
   if (!matchRegion) return;
+  const generation = ++matchGeneration;
+  if (matchController) matchController.abort();
+  const controller = new AbortController();
+  matchController = controller;
+  const startedAt = performance.now();
+  const timings = {};
   matchRegion.setAttribute('aria-busy', 'true');
-  matchRegion.innerHTML = matchingMarkup(again);
-  startMatchingStages();
+  if (!markCardStale(again)) {
+    matchRegion.innerHTML = matchingMarkup(again);
+    startMatchingStages();
+  }
+  const needLocation = !demoMerchantsChosen && !originIsRecent();
+  // The craving needs no location, so it is interpreted while the device finds the position.
+  const prepared = needLocation ? fetch('/smart-match/prepare', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ fresh: !again }, extra && extra.continueAnyway ? { continueAnyway: true } : {}))
+  }).then(function(response) { timings.prepare = Math.round(performance.now() - startedAt); return response.status; }, function() { return 0; }) : null;
+  if (needLocation) setLoadingNote('Getting your location…');
   const origin = demoMerchantsChosen ? 'ready' : await prepareOrigin(false);
+  timings.location = needLocation ? Math.round(performance.now() - startedAt) : 0;
+  if (generation !== matchGeneration) return;
   if (origin === 'needed') { renderLocationNeeded(); return; }
   if (origin === 'imprecise') { renderLocationImprecise(); return; }
+  if (needLocation) setLoadingNote('Checking what\'s around you right now');
+  if (prepared) await Promise.race([prepared, wait(PREPARE_WAIT_CAP_MS)]);
+  if (generation !== matchGeneration) return;
   try {
-    const payload = Object.assign({}, demoMerchantsChosen ? {} : browserOrigin, { fresh: !again }, demoMerchantsChosen ? { demoMerchants: true } : {}, extra || {});
-    const results = await Promise.all([
-      fetch('/smart-match/result', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
-      }).then(function(response) {
-        smartMatchDebug('result request status: ' + response.status);
-        return response.text().then(function(text) { return { ok: response.ok, status: response.status, text: text }; });
-      }),
-      wait(2000)
-    ]);
+    const payload = Object.assign({}, demoMerchantsChosen ? {} : originPayload(), { fresh: !again }, demoMerchantsChosen ? { demoMerchants: true } : {}, extra || {});
+    const requestStarted = performance.now();
+    const response = await fetch('/smart-match/result', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: controller.signal
+    });
+    smartMatchDebug('result request status: ' + response.status);
+    const reply = { ok: response.ok, status: response.status, text: await response.text() };
+    timings.server = Math.round(performance.now() - requestStarted);
+    if (generation !== matchGeneration) return;
     clearMatchingStages();
-    const reply = results[0];
     // The server answers a failed match with its own recovery state (HTML with a specific reason and
     // actions), even for a 500. Anything else that is not OK is a transport/version problem.
     if (!reply.ok && reply.text.indexOf('class="card empty') === -1) { renderLoadFailure(reply.status); return; }
+    const renderStarted = performance.now();
     matchRegion.innerHTML = reply.text;
     const card = matchRegion.querySelector('[data-merchant-id]');
+    timings.render = Math.round(performance.now() - renderStarted);
     smartMatchDebug('recommendation rendered: ' + (card ? 'yes (' + card.dataset.merchantId + ')' : 'no (empty state)'));
-    initMatchExtras();
+    smartMatchDebug('timings: location ' + timings.location + 'ms, prepare ' + (timings.prepare === undefined ? 'skipped' : timings.prepare + 'ms') +
+      ', server ' + timings.server + 'ms, insert ' + timings.render + 'ms, total ' + Math.round(performance.now() - startedAt) + 'ms (status ' + reply.status + ')');
+    // Optional extras (maps, photo) start after the card has painted, so they never hold it back.
+    window.requestAnimationFrame(function() { window.setTimeout(function() { if (generation === matchGeneration) initMatchExtras(); }, 0); });
   } catch (error) {
-    smartMatchDebug('load failed: ' + error.message);
+    if (generation !== matchGeneration) return;   // replaced by a newer search: nothing to show
+    smartMatchDebug('load failed: ' + (error && error.name));
     renderLoadFailure(0);
+  } finally {
+    if (generation === matchGeneration) { matchRegion.setAttribute('aria-busy', 'false'); matchController = null; }
   }
-  matchRegion.setAttribute('aria-busy', 'false');
 }
 if (matchRegion) {
   matchRegion.addEventListener('click', function(event) {
     if (event.target.closest('[data-retry-search]')) loadMatch(false);
     else if (event.target.closest('[data-retry-location]')) { browserOrigin = null; loadMatch(false); }
-    else if (event.target.closest('[data-continue-approx]')) { browserOrigin = pendingOrigin; loadMatch(false); }
+    else if (event.target.closest('[data-continue-approx]')) { browserOrigin = pendingOrigin && Object.assign({}, pendingOrigin, { approximateChosen: true }); loadMatch(false); }
     else if (event.target.closest('[data-use-demo-location]')) useDemoLocation();
     else if (event.target.closest('[data-use-demo-merchants]')) { demoMerchantsChosen = true; loadMatch(false); }
     else if (event.target.closest('[data-use-live-merchants]')) { demoMerchantsChosen = false; loadMatch(false); }
@@ -394,6 +461,7 @@ document.addEventListener('submit', async function(event) {
   const data = new FormData(form);
   data.set('reason', event.submitter.value);
   form.dataset.busy = 'true';
+  markCardStale(true);
   try {
     const response = await fetch(form.action, {
       method: 'POST', headers: { 'X-Requested-With': 'smart-match' },

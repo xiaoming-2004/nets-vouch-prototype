@@ -1600,8 +1600,8 @@ const SEARCH_INTENT_PROVIDER = { id: 'groq', label: 'GROQ', keyEnv: 'GROQ_API_KE
 // Added words that would turn a food search into a location, dietary or quality search.
 const SEARCH_INTENT_BLOCKED_ADDITIONS = /^(near|nearby|around|in|at|singapore|sg|street|st|road|rd|avenue|ave|lane|drive|mall|plaza|centre|center|junction|mrt|station|halal|vegetarian|vegan|kosher|gluten|muslim|plant|best|top|cheap|cheapest|popular|rated|famous|open|now)$/;
 
-// Interpretations are kept per search cycle in the session (no coordinates), never in a shared cache.
-function clearSearchIntentCache() {}
+// Interpretations live in the session's search cycle and in the per-session, bounded intentCache below.
+function clearSearchIntentCache() { clearIntentCache(); }
 
 function searchIntentWords(text) {
   return String(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -1777,6 +1777,58 @@ function searchSignature(profile) {
     normaliseDietaryPreference(profile.dietaryPreference), profileDistanceLimit(profile)]);
 }
 
+// ---------------------------------------------------------------------------
+// Interpretation cache. A validated model answer is reused for an UNCHANGED request, so a fresh "Find my
+// match", a retry or a page reload does not pay for the same Groq call again. In process memory only (never in
+// the session store, never shared between sessions): the key is the session ID plus every input that affects
+// interpretation (craving, food chip, dietary profile, distance limit, the "continue anyway" choice, model and
+// prompt version). Bounded to INTENT_CACHE_MAX entries, each living INTENT_CACHE_TTL_MS. Only answers that came
+// from a successful model call are kept; failures and rule-only intents (which cost nothing) are not.
+// Concurrent requests for the same key share one in-flight call.
+// ---------------------------------------------------------------------------
+const INTENT_CACHE_MAX = 500;
+const INTENT_CACHE_TTL_MS = 15 * 60 * 1000;
+const INTENT_PROMPT_VERSION = 'task8-v1';
+const intentCache = new Map();
+const intentInflight = new Map();
+
+function intentCacheKey(scope, demo, allowUnhandled) {
+  return JSON.stringify([String(scope), searchSignature(demo.profile), Boolean(allowUnhandled), SEARCH_INTENT_PROVIDER.model(), INTENT_PROMPT_VERSION]);
+}
+
+function readIntentCache(key) {
+  const entry = intentCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > INTENT_CACHE_TTL_MS) { intentCache.delete(key); return null; }
+  intentCache.delete(key); intentCache.set(key, entry);   // most recently used last
+  return JSON.parse(JSON.stringify(entry.interpreted));   // a copy: session state never shares the cached object
+}
+
+function writeIntentCache(key, interpreted) {
+  const fromModel = (interpreted.intent && interpreted.intent.source === 'GROQ') ||
+    (interpreted.clarification && interpreted.clarification.code === 'ambiguous');
+  if (!fromModel) return;
+  intentCache.set(key, { at: Date.now(), interpreted: JSON.parse(JSON.stringify(interpreted)) });
+  while (intentCache.size > INTENT_CACHE_MAX) intentCache.delete(intentCache.keys().next().value);
+}
+
+function clearIntentCache() { intentCache.clear(); intentInflight.clear(); }
+
+// The interpretation for this request: from the cache, from a call already in flight, or a new call.
+async function interpretWithCache(demo, allowUnhandled, scope) {
+  if (!scope) return interpretSearchIntent(demo.profile, { continueAnyway: allowUnhandled });
+  const key = intentCacheKey(scope, demo, allowUnhandled);
+  const cached = readIntentCache(key);
+  if (cached) { requestBudget.traceNote('interpretation reused'); return cached; }
+  if (intentInflight.has(key)) return intentInflight.get(key).then(function(r) { return JSON.parse(JSON.stringify(r)); });
+  const pending = interpretSearchIntent(demo.profile, { continueAnyway: allowUnhandled }).then(function(interpreted) {
+    writeIntentCache(key, interpreted);
+    return interpreted;
+  }).finally(function() { intentInflight.delete(key); });
+  intentInflight.set(key, pending);
+  return pending;
+}
+
 // Builds this request's search context, reusing the interpretation of an unchanged search (so one
 // Groq call per cycle). A new signature starts a new cycle: empty pool, no rungs searched.
 async function prepareSearch(demo, options) {
@@ -1791,7 +1843,9 @@ async function prepareSearch(demo, options) {
     if (pending && allowUnhandled) {
       intent = pending;
     } else {
-      const interpreted = await interpretSearchIntent(demo.profile, { continueAnyway: allowUnhandled });
+      const interpreted = await requestBudget.timed('interpret', function() {
+        return interpretWithCache(demo, allowUnhandled, options && options.cacheScope);
+      });
       if (interpreted.clarification) {
         demo.pendingIntent = interpreted.continueIntent ? { signature: signature, intent: interpreted.continueIntent } : null;
         return { clarification: interpreted.clarification };
@@ -1903,9 +1957,11 @@ async function advanceDiscovery(demo, search, origin, needed, limits) {
     const batch = due.slice(0, remaining);
     state.requestsUsed += batch.length;   // reserved before sending, so nothing can overshoot the cap
     rounds += 1;
+    const roundStarted = Date.now();
     const results = await Promise.all(batch.map(function(f) {
       return fetchGooglePlaces(f.mode, origin, f.mode === 'nearby' ? rung : f.query, { radius: rung });
     }));
+    requestBudget.recordTiming('google round ' + rung + 'm x' + batch.length, Date.now() - roundStarted);
     let succeeded = 0;
     let failure = null;
     let returned = 0;
@@ -3521,25 +3577,58 @@ function savedOfferSummary(demo) {
 
 // Serialise requests from the same demo session, including double-clicked payments.
 // Reload after waiting so two requests cannot spend the same cashback balance.
+// The next request runs once this one has finished. A client that left early never sees 'finish', so then the
+// queue moves on once the response has ended and any session save it started is complete: an abandoned Smart
+// Match request (cancelled when its page moved on) can neither block the session nor be overtaken before its
+// spent request budget is saved. A safety timeout guarantees the queue can never stay blocked.
 const sessionQueues = new Map();
+const SESSION_QUEUE_SAFETY_MS = 15000;
 app.use(function(req, res, next) {
   const key = req.sessionID;
   if (!sessionQueues.has(key)) sessionQueues.set(key, []);
   const queue = sessionQueues.get(key);
+  const queuedAt = Date.now();
   queue.push(run);
   if (queue.length === 1) run();
   function run() {
     let released = false;
+    let safety = null;
     function release() {
       if (released) return;
       released = true;
+      if (safety) clearTimeout(safety);
       queue.shift();
       if (queue.length) queue[0]();
       else sessionQueues.delete(key);
     }
+    res.locals.queueWaitMs = Date.now() - queuedAt;
+    let ended = false;
+    let saving = null;
+    const originalEnd = res.end;
+    res.end = function() {
+      ended = true;
+      const result = originalEnd.apply(this, arguments);
+      if (res.destroyed && !res.writableFinished) Promise.resolve(saving).then(release);
+      return result;
+    };
     res.once('finish', release);
+    res.once('close', function() {
+      if (res.writableFinished) return release();
+      // The client left: wait for this request's own end and save, but never forever.
+      safety = setTimeout(release, SESSION_QUEUE_SAFETY_MS);
+      if (typeof safety.unref === 'function') safety.unref();
+      if (ended) Promise.resolve(saving).then(release);
+    });
     req.session.reload(function() {
       initialiseDemoSession(req);
+      const originalSave = req.session.save;
+      req.session.save = function(callback) {
+        const session = this;
+        saving = new Promise(function(resolve) {
+          originalSave.call(session, function(error) { resolve(); if (callback) callback(error); });
+        });
+        return this;
+      };
       collectSenderRewardsForRequest(req, function() {
         res.locals.demoUser = req.session.demo.user;
         res.set('Cache-Control', 'no-store');
@@ -3610,6 +3699,12 @@ function logMatchDiagnostics(budget, outcome, extra) {
     (extra ? '\n' + extra : '') +
     '\nProvider calls: ' + providers +
     (budget.trace.deadlineHit ? '\nDeadline reached: ' + budget.trace.notes.filter(function(n) { return n.indexOf('deadline') === 0; }).join('; ') : ''));
+}
+
+// One sanitised line per Smart Match response: stage durations, provider call counts and the status code only.
+function logMatchTimings(budget, status) {
+  const stages = budget.trace.timings.map(function(t) { return t.name + ' ' + t.ms + 'ms'; }).join(', ');
+  logDiscovery('SMART MATCH TIMINGS ' + budget.elapsed() + 'ms, status ' + status + (stages ? ': ' + stages : ''));
 }
 
 // Coordinates never travel in a URL: a GET (old bookmarks, prefetch) just returns Home.
@@ -3704,7 +3799,40 @@ function bodyNumber(value) {
 }
 function bodyFlag(value) { return value === true || value === 'true'; }
 
-app.post('/smart-match/result', async function(req, res) {
+app.post('/smart-match/result', function(req, res) { return handleMatchResult(req, res, { waitedMs: res.locals.queueWaitMs || 0 }); });
+
+// Interpretation warm-up, sent by the page WHILE it is still acquiring the location (the craving needs no
+// coordinates). It fills the per-session intentCache and changes nothing in the session, so the result request
+// that follows reuses the answer instead of waiting for Groq after the location arrives. It is skipped whenever
+// the result request would not interpret (no live search, a continuation of the current cycle, an accepted or
+// already selected card, or staying in an automatic fictional fallback). It is not cancelled when the page
+// moves on: a newer request for the same inputs may already be sharing its in-flight call.
+app.post('/smart-match/prepare', async function(req, res) {
+  const demo = req.session.demo;
+  const body = req.body || {};
+  const fresh = bodyFlag(body.fresh);
+  const signature = searchSignature(demo.profile);
+  const live = Boolean(process.env.GOOGLE_PLACES_API_KEY) && !bodyFlag(body.demoMerchants);
+  const stayInFallback = Boolean(demo.autoFallback) && !fresh && !demo.recommendationAccepted;
+  const continuing = !fresh && demo.searchState && demo.searchState.signature === signature;
+  const selected = Boolean(demo.selectedMerchantId) && (!fresh || demo.recommendationAccepted);
+  if (!live || stayInFallback || continuing || selected) return res.sendStatus(204);
+  const allowUnhandled = bodyFlag(body.continueAnyway) || demo.allowUnhandledFor === signature;
+  const budget = requestBudget.createBudget(SMART_MATCH_DEADLINE_MS, 'smart-match-prepare');
+  try {
+    await requestBudget.runWithBudget(budget, function() { return interpretWithCache(demo, allowUnhandled, req.sessionID); });
+  } catch (error) {
+    logDiscovery('SMART MATCH PREPARE failed (' + safeErrorLabel(error) + ')');
+  } finally {
+    budget.finish();
+  }
+  const groq = budget.trace.providers.groq;
+  logDiscovery('SMART MATCH PREPARE ' + budget.elapsed() + 'ms: ' + (groq ? 'interpretation ' + (groq.failed ? 'failed' : 'called') :
+    budget.trace.notes.indexOf('interpretation reused') !== -1 ? 'interpretation reused' : 'no model call needed'));
+  res.sendStatus(204);
+});
+
+async function handleMatchResult(req, res, lock) {
   const demo = req.session.demo;
   const body = req.body || {};
   // After an automatic fictional fallback, continuation requests stay in that pool until the user starts a
@@ -3721,6 +3849,28 @@ app.post('/smart-match/result', async function(req, res) {
   const extras = { usingDemoLocation: usingDemoLocation, accuracyMetres: Number.isFinite(accuracy) ? accuracy : null };
   // ONE overall deadline for this request: discovery + interpretation + ranking + card extras.
   const budget = requestBudget.createBudget(SMART_MATCH_DEADLINE_MS);
+  if (lock && lock.waitedMs) budget.trace.timings.push({ name: 'lock wait', ms: lock.waitedMs });
+  // A client that leaves (a newer search replaced this one) cancels outstanding provider work.
+  res.on('close', function() { if (!res.writableEnded) budget.cancel(); });
+  // Every response of this route: render, save the session, then send - each stage timed (milliseconds only).
+  const renderView = res.render.bind(res);
+  res.render = function(view, locals) {
+    const renderStarted = Date.now();
+    renderView(view, locals, function(error, html) {
+      budget.trace.timings.push({ name: 'render', ms: Date.now() - renderStarted });
+      if (error) {
+        console.error('smart-match/result render error:', error && error.name);
+        if (!res.headersSent) res.status(500).send('');
+        return;
+      }
+      const saveStarted = Date.now();
+      req.session.save(function() {
+        budget.trace.timings.push({ name: 'session save', ms: Date.now() - saveStarted });
+        logMatchTimings(budget, res.statusCode);
+        res.send(html);
+      });
+    });
+  };
   try {
     await requestBudget.runWithBudget(budget, async function() {
       const live = Boolean(process.env.GOOGLE_PLACES_API_KEY) && !demoMerchants;
@@ -3764,7 +3914,7 @@ app.post('/smart-match/result', async function(req, res) {
           if (kept && isActiveRestriction(kept.dietary)) matchProfile = Object.assign({}, demo.profile, { dietaryPreference: kept.dietary });
           demo.nearbyDemoFallback = true;
         } else {
-          search = await prepareSearch(demo, { continueAnyway: bodyFlag(body.continueAnyway) });
+          search = await prepareSearch(demo, { continueAnyway: bodyFlag(body.continueAnyway), cacheScope: req.sessionID });
           if (search.clarification) {
             logMatchDiagnostics(budget, 'clarification - ' + search.clarification.code);
             return renderMatchEmpty(demo, res, { clarification: search.clarification, locationNotice: usingDemoLocation, offerDemo: true,
@@ -3792,9 +3942,11 @@ app.post('/smart-match/result', async function(req, res) {
           const recommend = function(options) {
             // Re-read for every attempt: a discovery round in between can add tightened places to the pool.
             if (rejectionContext) rejectionContext.tightenSet = tightenedSet(demo.nearbyMerchants, rejectionContext);
-            return getSmartRecommendation(matchProfile, hydratePool(demo.nearbyMerchants, origin),
-              demo.rejectedMerchantIds, demo.recommendationFeedback, demo, demo.shownMerchantIds,
-              Object.assign({ skipTooFar: skipTooFar, rejectionContext: rejectionContext }, options));
+            return requestBudget.timed('filter+sort', function() {
+              return getSmartRecommendation(matchProfile, hydratePool(demo.nearbyMerchants, origin),
+                demo.rejectedMerchantIds, demo.recommendationFeedback, demo, demo.shownMerchantIds,
+                Object.assign({ skipTooFar: skipTooFar, rejectionContext: rejectionContext }, options));
+            });
           };
           result = await recommend({ allowRecycle: !demo.matchContinuation, deterministic: Boolean(search) });
           recommendation = result.merchant;
@@ -3816,6 +3968,13 @@ app.post('/smart-match/result', async function(req, res) {
         // Automatic, clearly labelled fictional fallback. Real Google results always come first; this only runs
         // when live discovery failed or has nothing left that qualifies. A closer-only dead end, an unknown-price
         // blocker (one-tap opt-in) and a dietary gap among real results keep their own specific screens.
+        // Replaced by a newer search: keep what was paid for (pool, requests used), choose nothing, show nothing.
+        if (budget.cancelled) {
+          if (search && search.state && !search.state.requestsUsed && demo.searchState === search.state) demo.searchState = null;
+          logMatchDiagnostics(budget, 'cancelled - the client left before a result');
+          await new Promise(function(resolve) { req.session.save(function() { resolve(); }); });
+          return res.end();
+        }
         let fallbackTried = false;
         if (!recommendation && live && search) {
           const livePool = hydratePool(demo.nearbyMerchants, origin);
@@ -3899,7 +4058,7 @@ app.post('/smart-match/result', async function(req, res) {
   } finally {
     budget.finish();
   }
-});
+}
 
 // Customer-facing dietary badges. They state ONLY what the registered merchant itself listed. All
 // verification and certification wording was removed along with the research system, deliberately:

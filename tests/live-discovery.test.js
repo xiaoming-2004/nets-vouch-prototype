@@ -949,9 +949,9 @@ test('BUDGET 3: a repeated or refreshed search for the same inputs spends no fur
   await v.result({ fresh: false });
   assert.equal(calls.requests.length, 1);
   assert.equal(calls.groq.length, 1);
-  await v.result({ fresh: true });                  // a deliberate new "Find my match" is a new cycle
-  assert.equal(calls.requests.length, 2);
-  assert.equal(calls.groq.length, 2);
+  await v.result({ fresh: true });                  // a deliberate new "Find my match" is a new search cycle
+  assert.equal(calls.requests.length, 2, 'Google is searched again: the location may have changed');
+  assert.equal(calls.groq.length, 1, 'the validated interpretation of the unchanged inputs is reused');
 });
 
 // ---------------------------------------------------------------------------------------------
