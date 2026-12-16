@@ -535,12 +535,63 @@ document.addEventListener('click', function(event) {
   });
 });
 
-// Merchant picker: changing the dropdown loads that merchant's page straight away, so the dietary
-// and campaign forms below can never still be holding the previously rendered merchant's hidden ID.
-// The Switch button remains the no-JavaScript fallback.
+// History source filter: changing the dropdown reloads the list straight away (the noscript Show
+// button is the fallback).
 document.addEventListener('change', function(event) {
   const select = event.target.closest('[data-auto-submit] select');
   if (!select) return;
   const form = select.closest('form');
   if (form) form.submit();
+});
+
+
+// ---------------------------------------------------------------------------
+// Merchant area. Every control here works without JavaScript; this only adds conveniences.
+// ---------------------------------------------------------------------------
+// Change shop: filter the list by name as the merchant types.
+document.addEventListener('input', function(event) {
+  const input = event.target.closest && event.target.closest('[data-shop-filter]');
+  if (!input) return;
+  const form = input.closest('[data-shop-chooser]');
+  const query = input.value.trim().toLowerCase();
+  let shown = 0;
+  form.querySelectorAll('.m-shop-option').forEach(function(option) {
+    const match = !query || option.dataset.shopName.indexOf(query) !== -1;
+    option.hidden = !match;
+    if (match) shown += 1;
+  });
+  const empty = form.querySelector('[data-shop-filter-empty]');
+  if (empty) empty.hidden = shown > 0;
+});
+
+// Edit offer: the custom description field appears only with "Custom…", and the preview and the
+// cost upper bound follow the numbers as they are typed (the server recomputes on save).
+function offerMoney(value) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return '$0';
+  return '$' + (Number.isInteger(amount) ? String(amount) : amount.toFixed(2));
+}
+function refreshOfferForm(form) {
+  const field = function(name) { const el = form.elements[name]; return el ? el.value : ''; };
+  const preview = form.querySelector('[data-offer-preview]');
+  if (preview) preview.textContent = 'Spend ' + offerMoney(field('minimumEligibleSpend')) + ', earn ' + offerMoney(field('rewardAmount')) + ' credit for a future visit.';
+  const fee = Number(form.dataset.fee) || 0;
+  const budget = Math.max(0, Number(field('maxRewardBudgetPerDay')) || 0);
+  const fees = Math.round(Math.max(0, Number(field('maxRewardedPaymentsPerDay')) || 0) * fee * 100) / 100;
+  const set = function(selector, value) { const el = form.querySelector(selector); if (el) el.textContent = '$' + value.toFixed(2); };
+  set('[data-cost-budget]', budget);
+  set('[data-cost-fees]', fees);
+  set('[data-cost-total]', Math.round((budget + fees) * 100) / 100);
+}
+document.addEventListener('input', function(event) {
+  const form = event.target.closest && event.target.closest('[data-offer-form]');
+  if (form && event.target.type === 'number') refreshOfferForm(form);
+});
+document.addEventListener('change', function(event) {
+  const radio = event.target.closest && event.target.closest('[data-offer-form] input[name="rewardLabel"]');
+  if (!radio) return;
+  const custom = document.getElementById('rewardCustomInput');
+  if (!custom) return;
+  custom.hidden = radio.value !== '__custom__';
+  if (radio.value === '__custom__') custom.focus();
 });

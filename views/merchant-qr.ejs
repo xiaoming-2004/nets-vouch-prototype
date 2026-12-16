@@ -1,0 +1,11 @@
+<%- include('partials/start', { title: 'Demo QR · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<a class="m-back" href="/merchant/offer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>My offer</a>
+<div class="m-title"><h1>Demo QR</h1></div>
+<div class="m-shop m-shop--plain"><span class="m-avatar" aria-hidden="true"><%= merchant.merchantName.charAt(0).toUpperCase() %></span><span class="m-shop-text"><strong class="m-shop-name"><%= merchant.merchantName %></strong><small>Merchant demo</small></span></div>
+<section class="m-panel m-qr">
+<h2 class="m-panel-title">Demo QR · simulated payments</h2>
+<img src="/images/demo-qr.svg" alt="Demo QR code. It is not a real payment code." width="200" height="200">
+<p>For the prototype demonstration only. It is not linked to a payment account: in the demo, customers pay your shop by choosing it in Scan.</p>
+</section>
+<a class="button button--outline" href="/merchant/offer">Close QR</a>
+<%- include('partials/end', { active: 'offer', merchantNav: true }) %>

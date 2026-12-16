@@ -1,0 +1,24 @@
+<%- include('partials/start', { title: 'Payment details · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<a class="m-back" href="/merchant/history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Payment history</a>
+<% if (!payment) { %>
+<div class="m-title"><h1>Payment not found</h1></div>
+<p class="m-text">This payment is not in <%= merchant.merchantName %>’s recorded history. It may belong to another shop, or the demo was reset.</p>
+<% } else { %>
+<% function amount(v) { return typeof v === 'number' && Number.isFinite(v) ? '$' + v.toFixed(2) : 'Not recorded'; } %>
+<div class="m-title"><h1>Payment details</h1></div>
+<p class="m-pay-total"><%= amount(payment.purchaseAmount) === 'Not recorded' ? payment.displayAmount : amount(payment.purchaseAmount) %></p>
+<p class="m-chip">Simulated payment</p>
+<p class="m-pay-when"><%= payment.date %> · <%= payment.time %></p>
+<dl class="m-panel m-rows m-rows--detail">
+<div><dt>Purchase total</dt><dd><%= amount(payment.purchaseAmount) %></dd></div>
+<div><dt>Credit used</dt><dd><%= amount(payment.creditUsed) %></dd></div>
+<div><dt>Amount paid by NETS</dt><dd><%= typeof payment.netsPaid === 'number' ? amount(payment.netsPaid) : payment.displayAmount %></dd></div>
+<div><dt>Credit earned</dt><dd><%= amount(payment.creditEarned) %></dd></div>
+<div><dt>Source</dt><dd><%= sourceLabels[payment.source] || 'Direct Scan' %></dd></div>
+<div><dt>Reference</dt><dd class="m-ref"><%= payment.id.replace(/^tx-/, '').slice(0, 8).toUpperCase() %></dd></div>
+<div><dt>Shop</dt><dd><%= merchant.merchantName %></dd></div>
+</dl>
+<p class="m-caption">Recorded in this prototype. “Not recorded” means that fact was not saved with this payment.</p>
+<% } %>
+<a class="button" href="/merchant/history">Back to history</a>
+<%- include('partials/end', { active: 'history', merchantNav: true }) %>

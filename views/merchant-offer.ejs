@@ -1,0 +1,66 @@
+<%- include('partials/start', { title: 'My offer · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<%- include('partials/merchant-head', { returnTo: 'offer' }) %>
+<div class="m-title"><h1>My offer</h1></div>
+<% if (saved === 'offer') { %><p class="m-banner m-banner--ok" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Offer saved.</p><% } %>
+<% if (saved === 'paused') { %><p class="m-banner m-banner--info" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>Offer paused.</p><% } %>
+<% if (saved === 'resumed') { %><p class="m-banner m-banner--ok" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Offer running again.</p><% } %>
+
+<section class="m-panel m-offer-card">
+<p class="m-status m-status--<%= offer.running ? 'on' : 'off' %>"><span class="m-dot" aria-hidden="true"></span><%= offer.label %></p>
+<p class="m-offer-big"><%= offer.summary %></p>
+<p class="m-offer-sub"><%= offer.running ? 'For a future visit to your shop.' : 'Your offer is paused for new customers.' %></p>
+<p class="m-offer-label"><%= rewardCreditText(campaign.rewardAmount, campaign.rewardLabel) %> · usable only at your shop</p>
+<% if (offer.note) { %><p class="m-note"><%= offer.note %></p><% } %>
+<div class="m-actions">
+<% if (offer.running) { %>
+<a class="button" href="/merchant/offer/edit">Edit offer</a>
+<details class="sheet-host m-confirm" id="pause-sheet">
+<summary class="button button--outline">Pause offer</summary>
+<div class="result-sheet">
+<span class="result-sheet-backdrop" data-sheet-backdrop></span>
+<div class="result-sheet-panel m-sheet m-dialog" role="alertdialog" aria-modal="true" aria-labelledby="pause-title" aria-describedby="pause-text">
+<h3 id="pause-title">Pause this offer?</h3>
+<p id="pause-text">Customers will stop earning new credit, and Smart Match will stop suggesting your shop. Credit customers already have can still be used here, and your offer terms are kept for when you resume.</p>
+<form method="POST" action="/merchant/offer/status"><input type="hidden" name="merchantId" value="<%= merchant.id %>"><input type="hidden" name="action" value="pause"><button class="button" type="submit">Pause offer</button></form>
+<button class="button button--outline" type="button" data-sheet-close>Keep running</button>
+</div></div>
+</details>
+<% } else { %>
+<form method="POST" action="/merchant/offer/status"><input type="hidden" name="merchantId" value="<%= merchant.id %>"><input type="hidden" name="action" value="resume"><button class="button" type="submit">Resume offer</button></form>
+<a class="button button--outline" href="/merchant/offer/edit">Edit offer</a>
+<% } %>
+</div>
+</section>
+
+<section class="m-panel" aria-labelledby="allowance-title">
+<h2 id="allowance-title" class="m-panel-title">Remaining allowance today</h2>
+<div class="m-pair">
+<div><small>Reward budget left</small><b>$<%= offer.budgetLeft.toFixed(2) %></b></div>
+<div><small>Rewards remaining</small><b><%= offer.rewardsLeft %></b></div>
+</div>
+<p class="m-caption">Resets each day (Singapore time).</p>
+</section>
+
+<details class="m-panel m-expand">
+<summary><span>Hours, limits &amp; estimated cost</span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
+<div class="m-expand-body">
+<dl class="m-rows">
+<div><dt>Offer hours</dt><dd><%= offer.hours %> daily</dd></div>
+<div><dt>Customer spends at least</dt><dd>$<%= campaign.minimumEligibleSpend.toFixed(2) %></dd></div>
+<div><dt>Credit per payment</dt><dd>$<%= campaign.rewardAmount.toFixed(2) %></dd></div>
+<div><dt>Maximum rewards per day</dt><dd><%= campaign.maxRewardedPaymentsPerDay %></dd></div>
+<div><dt>Daily reward budget</dt><dd>$<%= campaign.maxRewardBudgetPerDay.toFixed(2) %></dd></div>
+</dl>
+<h3 class="m-sub">Estimated maximum cost per day</h3>
+<dl class="m-rows">
+<div><dt>Reward budget</dt><dd>$<%= maxDailyCost.rewardBudget.toFixed(2) %></dd></div>
+<div><dt>Illustrative platform fees</dt><dd>$<%= maxDailyCost.platformFee.toFixed(2) %></dd></div>
+<div class="m-total"><dt>Up to</dt><dd>$<%= maxDailyCost.total.toFixed(2) %></dd></div>
+</dl>
+<p class="m-caption">An upper limit if every reward is used. Credit from shared Vouches comes out of the same budget. Actual cost is usually lower. Fees are $<%= campaign.platformFeePerAttributedPayment.toFixed(2) %> per Smart Match or Shared Vouch payment, illustrative only.</p>
+</div>
+</details>
+
+<a class="button button--outline m-qr-button" href="/merchant/offer/qr"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z"/></svg>Show demo QR</a>
+<p class="m-caption m-center">Offers and payments are simulated.</p>
+<%- include('partials/end', { active: 'offer', merchantNav: true }) %>

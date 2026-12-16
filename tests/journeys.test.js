@@ -162,8 +162,8 @@ test('replaying one payment attempt cannot duplicate payment, reward or merchant
     rewardCost: campaign.metrics.rewardCost,
     platformFee: campaign.platformFeeAccrued
   }, metrics);
-  const merchantResults = await v.request('/merchant?merchantId=felicia-chicken-rice&tab=results');
-  const paymentRows = merchantResults.html.match(/<div class="feed-row">.*?<\/div>/g) || [];
+  const merchantResults = await v.request('/merchant?merchantId=felicia-chicken-rice');
+  const paymentRows = merchantResults.html.match(/<a class="m-pay-row"[\s\S]*?<\/a>/g) || [];
   assert.equal(paymentRows.filter(function(row) { return row.includes('$5.13'); }).length, 1);
 });
 
@@ -305,11 +305,13 @@ test('Reward eligibility respects minimum spend and daily reward budget, and mer
   await v.request('/home');
   const campaign = getMerchantCampaigns().find(function(item) { return item.merchantId === 'green-bowl'; });
   assert.equal(campaign.minimumEligibleSpend, 5);
-  const initialMerchantPage = await v.request('/merchant?merchantId=green-bowl&tab=campaign');
-  assert.match(initialMerchantPage.html, /Maximum merchant reward spend[\s\S]*\$10\.00/);
-  assert.match(initialMerchantPage.html, /Maximum NETS success fees[\s\S]*\$2\.00/);
-  assert.match(initialMerchantPage.html, /Maximum campaign cost[\s\S]*\$12\.00/);
-  assert.match(initialMerchantPage.html, /Referral rewards are included within the reward budget/);
+  await v.request('/merchant?merchantId=green-bowl');
+  const initialMerchantPage = await v.request('/merchant/offer');
+  assert.match(initialMerchantPage.html, /Reward budget<\/dt><dd>\$10\.00/);
+  assert.match(initialMerchantPage.html, /Illustrative platform fees<\/dt><dd>\$2\.00/);
+  assert.match(initialMerchantPage.html, /Up to<\/dt><dd>\$12\.00/);
+  assert.match(initialMerchantPage.html, /An upper limit if every reward is used/);
+  assert.match(initialMerchantPage.html, /Credit from shared Vouches comes out of the same budget/);
   assert.ok(!initialMerchantPage.html.includes('Possible referral bonus cost'));
 
   // Below minimum spend: no reward, even though the cap and budget are untouched.
@@ -341,10 +343,12 @@ test('Reward eligibility respects minimum spend and daily reward budget, and mer
   assert.equal(state.transactions[0].merchantRewardEarned, 0);
   assert.equal(campaign.redemptionsToday, 1);
 
-  const merchantPage = await v.request('/merchant?merchantId=green-bowl&tab=campaign');
-  assert.match(merchantPage.html, /Estimated maximum daily cost/);
-  assert.match(merchantPage.html, /Maximum merchant reward spend/);
-  assert.match(merchantPage.html, /Maximum NETS success fees/);
+  const merchantPage = await v.request('/merchant/offer');
+  assert.match(merchantPage.html, /Estimated maximum cost per day/);
+  assert.match(merchantPage.html, /Reward budget<\/dt>/);
+  assert.match(merchantPage.html, /Illustrative platform fees<\/dt>/);
+  // Budget reached: the allowance card states it in words, not only by colour.
+  assert.match(merchantPage.html, /Remaining allowance today/);
 });
 
 test('Merchant campaign cap is shared across different user sessions, not per browser', async function() {
@@ -590,7 +594,8 @@ test('Retired preorder routes are safe and active pages render', async function(
   const pages = ['/home', '/profile', '/profile/preferences', '/profile/rewards', '/profile/vouches', '/profile/activity',
     '/transactions/' + id, '/merchant', '/merchant?tab=results', '/scan',
     '/payment-success/' + id, '/demo', '/css/style.css', '/js/script.js'];
-  for (const path of pages) assert.equal((await v.request(path)).status, 200, path);
+  for (const path of pages) assert.equal((await v.request(path)).status, path === '/merchant?tab=results' ? 302 : 200, path);
+  assert.equal((await v.request('/merchant?tab=results')).location, '/merchant', 'the old Results tab URL redirects to Overview');
   assert.equal((await v.request('/merchant?tab=orders')).status, 200);
   assert.ok(!(await v.request('/merchant?tab=orders')).html.includes('Start preparing'));
   const script = await v.request('/js/script.js');
@@ -697,16 +702,18 @@ test('Task 6 — full Open House story: Jia Smart Match → Vouch → Darren pay
   assert.ok(campaign.platformFeeAccrued > 0);
 
   // Merchant results page renders without error and shows both channels
-  const merchantPage = await jia.request('/merchant?merchantId=' + feliciaId + '&tab=results');
+  const merchantPage = await jia.request('/merchant?merchantId=' + feliciaId + '');
   assert.equal(merchantPage.status, 200);
-  assert.match(merchantPage.html, /Smart Match payments/);
-  assert.match(merchantPage.html, /Shared Vouch conversion/);
+  assert.match(merchantPage.html, /Payments from matches<\/dt><dd>1</);
+  assert.match(merchantPage.html, /Shared Vouch conversion<\/dt><dd>100%/);
+  assert.match(merchantPage.html, /<b>Smart Match<\/b><small>1 payment · /);
+  assert.match(merchantPage.html, /<b>Shared Vouch<\/b><small>1 payment · /);
 });
 
 test('Task 5 — merchant results tab shows Shared Vouch conversion rate', async function() {
   const v = visitor();
   await v.request('/home');
-  const page = await v.request('/merchant?merchantId=green-bowl&tab=results');
+  const page = await v.request('/merchant?merchantId=green-bowl');
   assert.equal(page.status, 200);
   assert.match(page.html, /Shared Vouch conversion/);
 });
@@ -730,9 +737,15 @@ test('Task 4 — the result card carries ONE compact "Why this match" line, not 
 test('merchant results tab shows channel attribution chart', async function() {
   const v = visitor();
   await v.request('/home');
-  const page = await v.request('/merchant?merchantId=felicia-chicken-rice&tab=results');
+  // With no payments the Overview says so instead of drawing empty bars.
+  const empty = await v.request('/merchant?merchantId=felicia-chicken-rice');
+  assert.match(empty.html, /No payments yet, so there are no customer sources to show/);
+  assert.ok(!empty.html.includes('chart-fill--smart'));
+  const pending = await scan(v, 'felicia-chicken-rice');
+  await v.request('/scan/payment', { journeyId: pending.id, amount: '6.00' });
+  const page = await v.request('/merchant?merchantId=felicia-chicken-rice');
   assert.equal(page.status, 200);
-  assert.match(page.html, /Payments by channel/);
+  assert.match(page.html, /Where customers came from/);
   assert.match(page.html, /chart-fill--smart/);
   assert.match(page.html, /chart-fill--vouch/);
   assert.match(page.html, /chart-fill--direct/);

@@ -1,0 +1,14 @@
+<%# Compact identity strip for the selected shop, with the Change shop sheet. `returnTo` names the page to come back to. %>
+<% if (merchantMissing) { %><p class="m-banner m-banner--warn" role="status"><span aria-hidden="true">!</span>The shop you had open is no longer in the demo list, so <%= merchant.merchantName %> is shown instead.</p><% } %>
+<div class="m-shop">
+<span class="m-avatar" aria-hidden="true"><%= merchant.merchantName.charAt(0).toUpperCase() %></span>
+<span class="m-shop-text"><strong class="m-shop-name"><%= merchant.merchantName %></strong><small>Merchant demo</small></span>
+<details class="sheet-host m-shop-change" id="shop-sheet">
+<summary class="m-link">Change shop</summary>
+<div class="result-sheet">
+<span class="result-sheet-backdrop" data-sheet-backdrop></span>
+<div class="result-sheet-panel m-sheet" role="dialog" aria-modal="true" aria-labelledby="shop-sheet-title">
+<%- include('merchant-shop-list', { returnTo: returnTo, listId: 'sheet' }) %>
+</div></div>
+</details>
+</div>

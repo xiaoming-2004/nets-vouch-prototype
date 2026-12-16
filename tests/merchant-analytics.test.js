@@ -94,8 +94,13 @@ async function scanAndPay(v, merchantId, amount, useCredit) {
   return { transaction: (await v.state()).demo.transactions[0], journeyId: journey.id };
 }
 
+// The merchant Overview (formerly the Results tab) for that exact shop.
 async function results(v, merchantId) {
-  return (await v.request('/merchant?merchantId=' + merchantId + '&tab=results')).html;
+  return (await v.request('/merchant?merchantId=' + merchantId)).html;
+}
+async function insights(v, merchantId) {
+  await v.request('/merchant?merchantId=' + merchantId);
+  return (await v.request('/merchant/insights')).html;
 }
 
 test('empty live dashboard is separate from labelled illustrative baseline; conversions show 0%', async function() {
@@ -103,14 +108,20 @@ test('empty live dashboard is separate from labelled illustrative baseline; conv
   const c = campaign('felicia-chicken-rice');
   const html = await results(v, c.merchantId);
   assert.equal(c.metrics.payments, 0);
-  assert.match(html, /Illustrative Prototype Data/);
-  assert.match(html, /Live demo activity/);
-  assert.match(html, /Sample: 494 payments/);
-  assert.match(html, /Gross purchase sales<\/small><b>\$0\.00/);
-  assert.match(html, /Shared Vouch conversion<\/dt><dd>0%/);
-  assert.match(html, /Smart Match conversion<\/dt><dd>0%/);
+  assert.match(html, /Since last demo reset/);
+  assert.match(html, /Sales<\/small><b>\$0\.00/);
+  // With nothing shown or claimed there is nothing to measure: no percentage implying activity.
+  assert.match(html, /Shared Vouch conversion<\/dt><dd>—/);
+  assert.match(html, /Smart Match conversion<\/dt><dd>—/);
+  assert.match(html, /No payments yet, so there are no customer sources to show/);
+  assert.ok(!/\d+%/.test(html.slice(html.indexOf('Where customers came from'))), 'no source percentage at zero payments');
   assert.ok(!html.includes('NaN'));
   assert.ok(!html.includes('Infinity'));
+  // The illustrative baseline lives on its own, labelled Sample business insights page.
+  const sample = await insights(v, c.merchantId);
+  assert.match(sample, /Sample data/);
+  assert.match(sample, /Sample payments<\/small><b>494<\/b>/);
+  assert.ok(!html.includes('494'), 'sample totals never appear among recorded figures');
 });
 
 test('Smart Match shown, rejection, acceptance and payment remain distinct and idempotent', async function() {
@@ -173,16 +184,16 @@ test('Direct Scan gross sales, NETS-paid feed, merchant isolation and no success
   assert.equal(green.platformFeeAccrued, 0);
   assert.equal(felicia.metrics.payments, 0);
   const html = await results(v, 'green-bowl');
-  assert.match(html, /Gross purchase sales<\/small><b>\$6\.00/);
-  assert.match(html, /Recent live payments · NETS paid/);
-  assert.match(html, /\$5\.00/);
-  // v17 keeps the live-payments card visible with an honest empty state instead of hiding it, so
-  // isolation is asserted on the rows: Felicia must show no feed row and none of green-bowl's money.
+  assert.match(html, /Sales<\/small><b>\$6\.00/);
+  assert.match(html, /Amounts paid by NETS/);
+  assert.match(html, /class="m-pay-amount">\$5\.00</, 'the payment row shows the NETS-paid $5.00');
+  // The empty state is shown (not hidden) for a shop with no payments, so isolation is asserted on
+  // the rows: Felicia must show no payment row and none of green-bowl's money.
   const feliciaHtml = await results(v, 'felicia-chicken-rice');
-  assert.match(feliciaHtml, /No live payments yet/);
-  assert.equal((feliciaHtml.match(/class="feed-row"(?! feed-placeholder)/g) || []).length, 0,
-    "green-bowl's payment must not appear as a feed row for Felicia");
-  assert.ok(!feliciaHtml.includes('Gross purchase sales</small><b>$6.00'),
+  assert.match(feliciaHtml, /No payments recorded yet/);
+  assert.equal((feliciaHtml.match(/class="m-pay-row"/g) || []).length, 0,
+    "green-bowl's payment must not appear as a payment row for Felicia");
+  assert.ok(!feliciaHtml.includes('Sales</small><b>$6.00'),
     "green-bowl's gross sale must not appear for Felicia");
 });
 
@@ -217,8 +228,8 @@ test('shared claim counts once, receiver payment counts once, sender bonus only 
   assert.equal(c.metrics.payments, before.payments + 1, 'sender credit delivery is not another payment');
   const html = await results(sender, 'green-bowl');
   assert.match(html, /Shared Vouch conversion<\/dt><dd>100%/);
-  assert.match(html, /Merchant reward spend<\/small><b>\$1\.20/);
-  assert.match(html, /Illustrative success fees<\/small><b>\$0\.10/);
+  assert.match(html, /Credit issued<\/small><b>\$1\.20/);
+  assert.match(html, /Illustrative fees<\/small><b>\$0\.10/);
 });
 
 test('invalid attempt makes no sale; below-minimum successful payment records sale but no reward', async function() {
@@ -258,15 +269,14 @@ test('Reset Demo clears live merchant metrics and feed while preserving illustra
   const v = visitor();
   await scanAndPay(v, 'green-bowl', '5.37');
   let html = await results(v, 'green-bowl');
-  assert.match(html, /Live demo activity/);
+  assert.match(html, /Since last demo reset/);
   assert.match(html, /\$5\.37/);
   await v.request('/reset-demo', {});
   html = await results(v, 'green-bowl');
   assert.equal(campaign('green-bowl').metrics.payments, 0);
-  assert.match(html, /Illustrative Prototype Data/);
-  assert.match(html, /Sample: 179 payments/);
-  assert.match(html, /Gross purchase sales<\/small><b>\$0\.00/);
+  assert.match(html, /Sales<\/small><b>\$0\.00/);
   assert.ok(!html.includes('$5.37'));
+  assert.match(await insights(v, 'green-bowl'), /Sample payments<\/small><b>179<\/b>/, 'the illustrative baseline survives reset');
 });
 
 function visitor() { return withBrowserOrigin(rawVisitor()); }

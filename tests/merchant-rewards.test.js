@@ -201,8 +201,104 @@ test('the merchant campaign form rejects an untruthful custom label without savi
   assert.equal(after.rewardAmount, 0.80);
   assert.equal(after.minimumEligibleSpend, 5.00);
 
-  const page = await v.request('/merchant?merchantId=felicia-chicken-rice&tab=campaign&error=label');
+  assert.match(rejected.location, /^\/merchant\/offer\/edit\?merchantId=felicia-chicken-rice&error=label$/);
+  const page = await v.request(rejected.location);
   assert.match(page.html, /Nothing was saved/);
+  // What the merchant typed is kept on the form so they can correct it rather than retype it.
+  assert.match(page.html, /value="Free wonton"/);
+  assert.match(page.html, /name="rewardAmount"[^>]*value="0\.90"|value="0\.90"[^>]*name="rewardAmount"/);
+  // The draft is used once: reopening the editor shows the saved offer again.
+  const reopened = await v.request('/merchant/offer/edit');
+  assert.ok(!reopened.html.includes('Free wonton'));
+  // The old campaign-tab error URL still lands on the editor.
+  assert.equal((await v.request('/merchant?merchantId=felicia-chicken-rice&tab=campaign&error=label')).location,
+    '/merchant/offer/edit?error=label');
+});
+
+test('Pause stops new credit and Smart Match suggestions, keeps terms and issued credit; Resume restores them', async function() {
+  const id = 'felicia-chicken-rice';
+  const c = campaign(id);
+  c.rewardAmount = 0.80; c.minimumEligibleSpend = 5.00; c.status = 'ACTIVE';
+  const customer = visitor();
+  await customer.request('/home');
+  const earned = await pay(customer, id, '6.00');
+  assert.equal(earned.merchantRewardEarned, 0.80, 'credit is earned while running');
+  await customer.request('/vouch/' + earned.id, { action: 'skip' });
+  const terms = JSON.stringify([c.rewardAmount, c.rewardLabel, c.minimumEligibleSpend, c.maxRewardedPaymentsPerDay,
+    c.maxRewardBudgetPerDay, c.startTime, c.endTime]);
+
+  const merchant = visitor();
+  await merchant.request('/home');
+  await merchant.request('/merchant?merchantId=' + id);
+  const confirm = (await merchant.request('/merchant/offer')).html;
+  assert.match(confirm, /role="alertdialog"/, 'pausing asks first, in an accessible dialog');
+  assert.match(confirm, /Customers will stop earning new credit, and Smart Match will stop suggesting your shop\./);
+  const paused = await merchant.request('/merchant/offer/status', { merchantId: id, action: 'pause' });
+  assert.equal(paused.location, '/merchant/offer?merchantId=' + id + '&saved=paused');
+  assert.equal(c.status, 'INACTIVE');
+  assert.equal(JSON.stringify([c.rewardAmount, c.rewardLabel, c.minimumEligibleSpend, c.maxRewardedPaymentsPerDay,
+    c.maxRewardBudgetPerDay, c.startTime, c.endTime]), terms, 'pausing keeps every offer term');
+  const page = (await merchant.request(paused.location)).html;
+  assert.match(page, /Paused/, 'the status is written, not only coloured');
+  assert.match(page, />Resume offer</);
+  assert.match((await merchant.request('/merchant')).html, /Offer paused<\/p>/, 'Overview states the paused status in words');
+
+  // Existing credit still works at the shop, but no new credit is earned.
+  const repeat = visitor();
+  await repeat.request('/home');
+  const first = await pay(repeat, id, '6.00');
+  assert.equal(first.merchantRewardEarned, 0, 'no new credit while paused');
+  const used = await pay(customer, id, '6.00', true);
+  assert.equal(used.merchantCreditUsed, 0.80, 'credit customers already hold can still be used');
+
+  // Smart Match never suggests a paused shop, for any visitor.
+  for (let i = 0; i < 3; i++) {
+    const diner = visitor();
+    await diner.request('/home');
+    await diner.request('/smart-match/result');
+    assert.notEqual((await diner.state()).demo.selectedMerchantId, id, 'a paused shop is never suggested');
+  }
+
+  const resumed = await merchant.request('/merchant/offer/status', { merchantId: id, action: 'resume' });
+  assert.equal(resumed.location, '/merchant/offer?merchantId=' + id + '&saved=resumed');
+  assert.equal(c.status, 'ACTIVE');
+  const fresh = visitor();
+  await fresh.request('/home');
+  assert.equal((await pay(fresh, id, '6.00')).merchantRewardEarned, 0.80, 'credit is earned again after resuming');
+
+  // An unknown shop or action changes nothing.
+  assert.equal((await merchant.request('/merchant/offer/status', { merchantId: 'nope', action: 'pause' })).location.indexOf('saved='), -1);
+  await merchant.request('/merchant/offer/status', { merchantId: id, action: 'delete' });
+  assert.equal(c.status, 'ACTIVE');
+});
+
+test('the offer editor rejects bad numbers per field, keeps what was typed, and saves nothing', async function() {
+  const id = 'felicia-chicken-rice';
+  const c = campaign(id);
+  const before = JSON.stringify(c);
+  const v = visitor();
+  await v.request('/home');
+  await v.request('/merchant?merchantId=' + id);
+  const rejected = await v.request('/merchant/offer', {
+    merchantId: id, rewardLabel: c.rewardLabel, rewardAmount: '0.90', minimumEligibleSpend: '6.00',
+    maxRewardedPaymentsPerDay: '25', maxRewardBudgetPerDay: '-1', startTime: '00:00', endTime: '23:59'
+  });
+  assert.equal(rejected.location, '/merchant/offer/edit?merchantId=' + id + '&error=invalid');
+  assert.equal(JSON.stringify(c), before, 'nothing was saved');
+  const page = (await v.request(rejected.location)).html;
+  assert.match(page, /Check the highlighted field\. Nothing was saved\./);
+  assert.match(page, /aria-invalid="true"/);
+  assert.match(page, /value="-1"/, 'the typed value is kept for correction');
+  assert.match(page, /value="0\.90"/);
+  // Saving the editor never changes the running/paused status.
+  c.status = 'INACTIVE';
+  const ok = await v.request('/merchant/offer', {
+    merchantId: id, rewardLabel: c.rewardLabel, rewardAmount: '0.90', minimumEligibleSpend: '6.00',
+    maxRewardedPaymentsPerDay: '25', maxRewardBudgetPerDay: '12.00', startTime: '00:00', endTime: '23:59'
+  });
+  assert.equal(ok.location, '/merchant/offer?merchantId=' + id + '&saved=offer');
+  assert.equal(c.status, 'INACTIVE', 'a paused offer stays paused after editing');
+  assert.equal(c.rewardAmount, 0.90);
 });
 
 test('the merchant campaign form accepts a truthful custom credit label', async function() {

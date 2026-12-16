@@ -732,83 +732,6 @@ function getMerchantHourlyProfile(merchantId) {
   return MERCHANT_HOURLY_PROFILES[merchantId] || DEFAULT_HOURLY_PROFILE;
 }
 
-// Rule-based observations over the illustrative hourly/weekly baseline. These are deterministic
-// if/else statements in this file - not a model, not an inference over live data, and not evidence
-// of anything that happened during a demonstration. Every claim here must be readable straight off
-// the baseline numbers the report already shows; anything about sales lift, return-visit rate or
-// perceived value would need outcome data this prototype does not collect, so none is asserted.
-function generateMerchantInsights(merchant, campaign, seedMetrics, profile, weeklyData, liveAcquisition) {
-  const insights = [];
-  const profileMax = Math.max.apply(null, profile) || 1;
-  const peakIdx = profile.indexOf(profileMax);
-  const morningAvg = (profile[6] + profile[7] + profile[8] + profile[9]) / 4;
-  const eveningAvg = (profile[20] + profile[21] + profile[22]) / 3;
-  const afternoonTotal = profile[14] + profile[15] + profile[16];
-  const lunchTotal = profile[11] + profile[12] + profile[13] || 1;
-  // 1. Shape of the trading day.
-  if (morningAvg < 1.5 && peakIdx >= 11) {
-    insights.push({
-      icon: '🕙',
-      headline: 'Baseline morning traffic is very low',
-      detail: 'In the illustrative baseline, volume before 10 AM is close to zero and the busiest hour is around midday. Opening-hour decisions would need real trading data this prototype does not collect.',
-      basis: 'Illustrative hourly baseline'
-    });
-  } else if (eveningAvg < 1 && peakIdx < 18) {
-    insights.push({
-      icon: '🕗',
-      headline: 'Baseline evening traffic is very low',
-      detail: 'In the illustrative baseline, volume after 8 PM is close to zero. Closing-hour decisions would need real trading data this prototype does not collect.',
-      basis: 'Illustrative hourly baseline'
-    });
-  }
-  // 2. Quietest window, stated only as a ratio of the baseline itself.
-  if (afternoonTotal / lunchTotal < 0.35) {
-    insights.push({
-      icon: '📉',
-      headline: '2-5 PM is the quietest window in the baseline',
-      detail: 'Afternoon volume is about ' + Math.round(100 * afternoonTotal / lunchTotal) + '% of lunch volume in the illustrative baseline. Whether a campaign in that slot would change it is untested here.',
-      basis: 'Illustrative hourly baseline'
-    });
-  }
-  // 3. Weakest and strongest day in the illustrative weekly series.
-  if (weeklyData && weeklyData.length >= 7) {
-    const vals = weeklyData.map(function(d) { return d.payments; });
-    const minV = Math.min.apply(null, vals);
-    const maxV = Math.max.apply(null, vals);
-    const weakDay = weeklyData.find(function(d) { return d.payments === minV; });
-    const strongDay = weeklyData.find(function(d) { return d.payments === maxV; });
-    if (weakDay && strongDay && weakDay.label !== strongDay.label) {
-      insights.push({
-        icon: '📅',
-        headline: 'Baseline volume varies across the week',
-        detail: weakDay.label + ' is the lowest day in the illustrative series at ' + minV +
-          ' payments, against ' + maxV + ' on ' + strongDay.label + '. These are sample figures, not dated records.',
-        basis: 'Illustrative weekly baseline'
-      });
-    }
-  }
-  // 4. Live campaign spend, straight from recorded payments.
-  if (liveAcquisition && liveAcquisition.total > 0) {
-    insights.push({
-      icon: '🎯',
-      headline: liveAcquisition.smartMatch.pct + '% of live payments came from Smart Match',
-      detail: 'Of ' + liveAcquisition.total + ' payment(s) recorded since the last Reset Demo, ' +
-        liveAcquisition.smartMatch.count + ' arrived through Smart Match, ' +
-        liveAcquisition.sharedVouch.count + ' through a Shared Vouch and ' +
-        liveAcquisition.directScan.count + ' through a Direct Scan.',
-      basis: 'Live demo payments'
-    });
-  } else {
-    insights.push({
-      icon: '🎯',
-      headline: 'No live payments recorded yet',
-      detail: 'Nothing has been paid through this prototype since the last Reset Demo, so there is no live channel mix to report. Complete a payment to populate it.',
-      basis: 'Live demo payments'
-    });
-  }
-  return insights.slice(0, 4);
-}
-
 function getRewardOptionsForMerchant(merchant) {
   const text = [
     merchant.merchantName || '',
@@ -904,6 +827,8 @@ function createInitialDemo(userId) {
     // The visitor's coordinates are never stored: the browser holds them and sends them with each request.
     nearbySource: null, nearbyDemoFallback: false, searchState: null,
     nearbyRefreshAttempted: false, matchContinuation: null,
+    // The shop being managed in the merchant area, chosen there only (never from the customer's match).
+    merchantConsoleId: null, offerDraft: null,
     recommendationFeedback: [], shownMerchantIds: [],
     currentScanPayment: null, activeVouchClaim: null,
     transactions: [], paymentVerifiedVouches: [], promotionalRedemptions: [],
@@ -2998,8 +2923,11 @@ function recordPayment(demo, journey, amount, useCashback) {
   };
   demo.transactions.unshift(transaction);
   demo.processedPaymentAttempts[journey.id] = transaction.id;
-  merchantPaymentFeed.unshift({ merchantId: transaction.merchantId, displayAmount: transaction.displayAmount,
+  // Snapshot of facts known at payment time, for the merchant's History. Credit earned is added when
+  // the reward is actually released (releaseMerchantReward), never assumed.
+  merchantPaymentFeed.unshift({ id: transaction.id, merchantId: transaction.merchantId, displayAmount: transaction.displayAmount,
     source: acquisitionSource, date: date.date, time: date.time, itemName: transaction.itemName || null,
+    purchaseAmount: amount, creditUsed: breakdown.merchantCreditUsed, netsPaid: breakdown.netsPaid, creditEarned: null,
     illustrative: false });
   if (merchantPaymentFeed.length > 200) merchantPaymentFeed.length = 200;
   useMerchantCredit(demo, journey.merchantId, breakdown.merchantCreditUsed);
@@ -3062,6 +2990,8 @@ function releaseMerchantReward(demo, transaction, journey) {
   journey.cashbackReleased = true;
   journey.cashbackAwarded = transaction.merchantRewardEarned;
   addMerchantCredit(demo, transaction.merchantId, transaction.merchantRewardEarned);
+  const feedEntry = merchantPaymentFeed.find(function(p) { return p.id === transaction.id; });
+  if (feedEntry) feedEntry.creditEarned = transaction.merchantRewardEarned;
   if (transaction.merchantRewardEarned > 0) {
     const campaign = findCampaign(demo, transaction.merchantId);
     if (campaign) campaign.metrics.rewardCost = money(campaign.metrics.rewardCost + transaction.merchantRewardEarned);
@@ -4165,183 +4095,312 @@ app.post('/demo/identity', function(req, res) {
   res.redirect('/demo');
 });
 
-// Merchant demo: switch merchant without changing Jia's selected recommendation.
-app.get('/merchant', function(req, res) {
+// ---------------------------------------------------------------------------
+// Merchant area: Overview · My offer · History · Settings.
+// The shop being managed is held in THIS session (demo.merchantConsoleId). It changes only when the
+// merchant picks another shop (Change shop / Switch demo merchant) or opens a link that names one -
+// never because of the customer's location or a new Smart Match result. Every write still names the
+// exact merchant ID in the submitted form, so a stale page can never write to another shop.
+// ---------------------------------------------------------------------------
+const PAYMENT_SOURCE_LABELS = { SMART_MATCH: 'Smart Match', SHARED_VOUCH: 'Shared Vouch', DIRECT_SCAN: 'Direct Scan' };
+const MERCHANT_PAGES = { overview: '/merchant', offer: '/merchant/offer', history: '/merchant/history', settings: '/merchant/settings' };
+
+function merchantConsoleList() {
+  return fallbackMerchants.concat(Array.from(discoveredMerchants.values()));
+}
+
+function consoleMerchant(req) {
   const demo = req.session.demo;
-  const defaultId = demo.selectedMerchantId || fallbackMerchants[0].id;
-  const merchantList = fallbackMerchants.concat(Array.from(discoveredMerchants.values()));
-  const merchant = findMerchantById(merchantList, req.query.merchantId || defaultId);
-  if (!merchant) return res.redirect('/merchant');
-  const campaign = findCampaign(demo, merchant.id);
-  res.render('merchant', {
-    merchants: merchantList, merchant: merchant, campaign: campaign,
-    // Dietary capabilities: offered only for platform-registered merchants (see POST /merchant/dietary).
-    merchantDietaryOptions: merchantDietaryOptions,
-    canDeclareDietary: true,
-    dietaryCapabilities: merchantDietaryCapabilities(merchant),
-    dietarySaved: req.query.saved === 'dietary',
-    illustrativeMetrics: campaignSeedMetrics[merchant.id] || null,
-    tab: req.query.tab === 'results' ? 'results' : 'campaign',
-    availability: getCampaignAvailability(campaign, false),
-    maxDailyCost: getMaxDailyCostEstimate(campaign),
-    error: ['invalid', 'label', 'dietary'].indexOf(req.query.error) !== -1 ? req.query.error : false,
-    recentPayments: merchantPaymentFeed.filter(function(p) {
-      return p.merchantId === merchant.id && !p.illustrative;
-    }).slice(0, 12),
-    rewardOptions: getRewardOptionsForMerchant(merchant)
+  const list = merchantConsoleList();
+  let missing = false;
+  const requested = typeof req.query.merchantId === 'string' ? req.query.merchantId.trim() : '';
+  if (requested) {
+    const chosen = findMerchantById(list, requested);
+    if (chosen) demo.merchantConsoleId = chosen.id;
+    else missing = true;
+  }
+  let merchant = demo.merchantConsoleId ? findMerchantById(list, demo.merchantConsoleId) : null;
+  // A discovered shop can disappear from the list (server restart, Reset Demo): say so, then fall back.
+  if (!merchant) {
+    if (demo.merchantConsoleId) missing = true;
+    merchant = list[0];
+    demo.merchantConsoleId = merchant.id;
+  }
+  if (!findCampaign(demo, merchant.id)) registerDemoMerchant(merchant);
+  return { merchant: merchant, campaign: findCampaign(demo, merchant.id), merchants: list, merchantMissing: missing };
+}
+
+// "$12" for whole amounts, "$12.50" otherwise - plain wording for the offer summary.
+function plainMoney(value) {
+  const amount = Number(value || 0);
+  return '$' + (Number.isInteger(amount) ? String(amount) : amount.toFixed(2));
+}
+
+function clockText(hhmm) {
+  const minutes = timeToMinutes(hhmm);
+  if (minutes === null) return hhmm;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return (h % 12 === 0 ? 12 : h % 12) + ':' + String(m).padStart(2, '0') + (h < 12 ? ' am' : ' pm');
+}
+
+// What the offer is doing right now, in plain words, with the reason when it is not giving credit.
+function offerState(campaign) {
+  const running = campaign.status === 'ACTIVE';
+  const availability = getCampaignAvailability(campaign, false);
+  const notes = {
+    ENDED: 'Outside today’s offer hours, so no credit is being given right now.',
+    UNAVAILABLE: 'Outside today’s offer hours, so no credit is being given right now.',
+    FULLY_REDEEMED: 'Today’s reward limit has been reached. Credit starts again tomorrow.',
+    BUDGET_REACHED: 'Today’s reward budget has been used. Credit starts again tomorrow.'
+  };
+  return {
+    running: running,
+    label: running ? 'Running' : 'Paused',
+    note: running && !availability.available ? notes[availability.code] || null : null,
+    summary: 'Spend ' + plainMoney(campaign.minimumEligibleSpend) + ', earn ' + plainMoney(campaign.rewardAmount) + ' credit',
+    budgetLeft: money(Math.max(0, campaign.maxRewardBudgetPerDay - campaign.rewardBudgetSpentToday)),
+    rewardsLeft: Math.max(0, campaign.maxRewardedPaymentsPerDay - campaign.redemptionsToday),
+    hours: clockText(campaign.startTime) + ' – ' + clockText(campaign.endTime)
+  };
+}
+
+function recordedPayments(merchantId) {
+  return merchantPaymentFeed.filter(function(p) { return p.merchantId === merchantId && !p.illustrative; });
+}
+
+function sourceMix(metrics) {
+  const rows = [
+    { key: 'smart', label: 'Smart Match', count: metrics.smartMatchPayments, sales: metrics.smartMatchSales || 0 },
+    { key: 'vouch', label: 'Shared Vouch', count: metrics.sharedVouchPayments, sales: metrics.sharedVouchSales || 0 },
+    { key: 'direct', label: 'Direct Scan', count: metrics.directScanPayments, sales: metrics.directScanSales || 0 }
+  ];
+  const total = rows.reduce(function(sum, row) { return sum + row.count; }, 0);
+  rows.forEach(function(row) { row.width = total > 0 ? Math.round(100 * row.count / total) : 0; });
+  return { total: total, rows: rows };
+}
+
+function renderMerchant(res, view, ctx, extra) {
+  res.render(view, Object.assign({
+    merchant: ctx.merchant, campaign: ctx.campaign, merchants: ctx.merchants, merchantMissing: ctx.merchantMissing,
+    offer: offerState(ctx.campaign), sourceLabels: PAYMENT_SOURCE_LABELS, plainMoney: plainMoney
+  }, extra || {}));
+}
+
+// Old addresses (?tab=campaign / ?tab=results, /merchant/report) still work.
+app.get('/merchant', function(req, res) {
+  const ctx = consoleMerchant(req);
+  if (req.query.tab === 'campaign') {
+    return res.redirect(req.query.error ? '/merchant/offer/edit?error=' + encodeURIComponent(String(req.query.error)) : '/merchant/offer');
+  }
+  if (req.query.tab === 'results') return res.redirect('/merchant');
+  const metrics = ctx.campaign.metrics;
+  renderMerchant(res, 'merchant-overview', ctx, {
+    stats: {
+      sales: money(metrics.smartMatchSales + metrics.sharedVouchSales + metrics.directScanSales),
+      payments: metrics.payments, creditIssued: metrics.rewardCost, fees: ctx.campaign.platformFeeAccrued
+    },
+    sources: sourceMix(metrics),
+    recentPayments: recordedPayments(ctx.merchant.id).slice(0, 3)
+  });
+});
+app.get('/merchant/report', function(req, res) {
+  consoleMerchant(req);
+  res.redirect('/merchant/insights');
+});
+
+app.get('/merchant/shops', function(req, res) {
+  const ctx = consoleMerchant(req);
+  const back = MERCHANT_PAGES[req.query.from] ? req.query.from : 'settings';
+  renderMerchant(res, 'merchant-shops', ctx, { returnTo: back });
+});
+app.post('/merchant/select', function(req, res) {
+  const demo = req.session.demo;
+  const merchant = findMerchantById(merchantConsoleList(), typeof req.body.merchantId === 'string' ? req.body.merchantId.trim() : '');
+  if (merchant) demo.merchantConsoleId = merchant.id;
+  const back = MERCHANT_PAGES[req.body.returnTo] || '/merchant';
+  res.redirect(back + (merchant ? '' : '?error=shop'));
+});
+
+app.get('/merchant/offer', function(req, res) {
+  const ctx = consoleMerchant(req);
+  const saved = ['offer', 'paused', 'resumed'].indexOf(req.query.saved) !== -1 ? req.query.saved : null;
+  renderMerchant(res, 'merchant-offer', ctx, { saved: saved, maxDailyCost: getMaxDailyCostEstimate(ctx.campaign) });
+});
+
+app.get('/merchant/offer/edit', function(req, res) {
+  const ctx = consoleMerchant(req);
+  const demo = req.session.demo;
+  // Entered values survive a rejected save, for the same shop only, and are shown once.
+  const draft = req.query.error && demo.offerDraft && demo.offerDraft.merchantId === ctx.merchant.id ? demo.offerDraft : null;
+  demo.offerDraft = null;
+  const c = ctx.campaign;
+  const values = draft ? draft.values : {
+    rewardAmount: c.rewardAmount.toFixed(2), minimumEligibleSpend: c.minimumEligibleSpend.toFixed(2),
+    maxRewardBudgetPerDay: c.maxRewardBudgetPerDay.toFixed(2), maxRewardedPaymentsPerDay: String(c.maxRewardedPaymentsPerDay),
+    startTime: c.startTime, endTime: c.endTime, rewardLabel: c.rewardLabel, rewardLabelCustom: ''
+  };
+  const options = getRewardOptionsForMerchant(ctx.merchant);
+  const chosenLabel = values.rewardLabel === '__custom__' ? '__custom__' : values.rewardLabel;
+  const isCustom = chosenLabel === '__custom__' || options.indexOf(chosenLabel) === -1;
+  renderMerchant(res, 'merchant-offer-edit', ctx, {
+    values: values, fieldErrors: draft ? draft.errors : {},
+    error: req.query.error === 'label' ? 'label' : req.query.error ? 'invalid' : null,
+    rewardOptions: options, isCustomLabel: isCustom,
+    customLabelValue: isCustom ? (chosenLabel === '__custom__' ? values.rewardLabelCustom || '' : chosenLabel) : '',
+    feePerPayment: c.platformFeePerAttributedPayment
   });
 });
 
-app.get('/merchant/report', function(req, res) {
+app.post('/merchant/offer', function(req, res) {
   const demo = req.session.demo;
-  const merchantList = fallbackMerchants.concat(Array.from(discoveredMerchants.values()));
-  const merchant = findMerchantById(merchantList, req.query.merchantId || fallbackMerchants[0].id);
-  if (!merchant) return res.redirect('/merchant/report?merchantId=' + encodeURIComponent(fallbackMerchants[0].id));
-  const campaign = findCampaign(demo, merchant.id);
-  const seedMetrics = campaignSeedMetrics[merchant.id] || null;
+  const campaign = findCampaign(demo, req.body.merchantId);
+  const reward = Number(req.body.rewardAmount);
+  const minimumSpend = Number(req.body.minimumEligibleSpend);
+  const paymentsCap = Number(req.body.maxRewardedPaymentsPerDay);
+  const budgetCap = Number(req.body.maxRewardBudgetPerDay);
+  const query = '?merchantId=' + encodeURIComponent(req.body.merchantId || '');
+  // An empty label leaves the current one in place; anything else must pass credit-label validation
+  // before any field is written, so a rejected submission never half-applies.
+  const rawLabel = req.body.rewardLabel === '__custom__'
+    ? String(req.body.rewardLabelCustom || '').trim()
+    : String(req.body.rewardLabel || '').trim();
+  const validatedLabel = rawLabel.length === 0 ? '' : validateRewardLabel(rawLabel);
+  const errors = {};
+  if (!Number.isFinite(reward) || String(req.body.rewardAmount || '').trim() === '' || reward < 0 || reward > 50) errors.rewardAmount = 'Enter a credit between $0 and $50.';
+  if (!Number.isFinite(minimumSpend) || String(req.body.minimumEligibleSpend || '').trim() === '' || minimumSpend < 0 || minimumSpend > 1000) errors.minimumEligibleSpend = 'Enter a spend between $0 and $1,000.';
+  if (!Number.isFinite(budgetCap) || String(req.body.maxRewardBudgetPerDay || '').trim() === '' || budgetCap < 0 || budgetCap > 100000) errors.maxRewardBudgetPerDay = 'Enter a valid reward budget.';
+  if (!Number.isInteger(paymentsCap) || paymentsCap < 1 || paymentsCap > 1000) errors.maxRewardedPaymentsPerDay = 'Enter a whole number from 1 to 1,000.';
+  if (timeToMinutes(req.body.startTime) === null) errors.startTime = 'Choose a start time.';
+  if (timeToMinutes(req.body.endTime) === null) errors.endTime = 'Choose an end time.';
+  if (validatedLabel === null) errors.rewardLabel = 'This description cannot be used.';
+  if (!campaign || Object.keys(errors).length) {
+    if (campaign) {
+      const keep = ['rewardAmount', 'minimumEligibleSpend', 'maxRewardBudgetPerDay', 'maxRewardedPaymentsPerDay', 'startTime', 'endTime', 'rewardLabel', 'rewardLabelCustom'];
+      const values = {};
+      keep.forEach(function(key) { values[key] = typeof req.body[key] === 'string' ? req.body[key].slice(0, 60) : ''; });
+      demo.offerDraft = { merchantId: campaign.merchantId, values: values, errors: errors };
+    }
+    return res.redirect('/merchant/offer/edit' + query + '&error=' + (errors.rewardLabel ? 'label' : 'invalid'));
+  }
+  campaign.rewardAmount = money(reward);
+  campaign.minimumEligibleSpend = money(minimumSpend);
+  campaign.maxRewardedPaymentsPerDay = paymentsCap;
+  campaign.maxRewardBudgetPerDay = money(budgetCap);
+  campaign.startTime = req.body.startTime;
+  campaign.endTime = req.body.endTime;
+  // Pausing and resuming have their own action; an edit without a status keeps the current one.
+  if (hasField(req.body, 'status')) campaign.status = req.body.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
+  if (validatedLabel) campaign.rewardLabel = validatedLabel;
+  res.redirect('/merchant/offer' + query + '&saved=offer');
+});
 
-  // This report separates two kinds of figure and never adds them together:
-  //   LIVE  - derived only from payments actually recorded by this prototype since the last
-  //           Reset Demo (campaign.metrics and the non-illustrative payment feed).
-  //   DEMO  - a fixed illustrative baseline shipped with the prototype so the charts have shape
-  //           during a demonstration. It did not happen today and is labelled as illustrative
-  //           everywhere it appears.
-  // The hourly profile, weekday weights and seeded weekly totals are all DEMO data: the prototype
-  // keeps no per-hour or per-weekday history, so those charts cannot be live and do not claim to be.
+// Pause stops NEW credit (and Smart Match suggestions, which need a running offer). Terms, limits,
+// metrics and credit customers already hold are untouched; resume restores exactly the same offer.
+app.post('/merchant/offer/status', function(req, res) {
+  const campaign = findCampaign(req.session.demo, req.body.merchantId);
+  const action = req.body.action === 'resume' ? 'resume' : req.body.action === 'pause' ? 'pause' : null;
+  const query = '?merchantId=' + encodeURIComponent(req.body.merchantId || '');
+  if (!campaign || !action) return res.redirect('/merchant/offer' + query);
+  campaign.status = action === 'pause' ? 'INACTIVE' : 'ACTIVE';
+  res.redirect('/merchant/offer' + query + '&saved=' + (action === 'pause' ? 'paused' : 'resumed'));
+});
+
+app.get('/merchant/offer/qr', function(req, res) {
+  renderMerchant(res, 'merchant-qr', consoleMerchant(req));
+});
+
+app.get('/merchant/history', function(req, res) {
+  const ctx = consoleMerchant(req);
+  const source = PAYMENT_SOURCE_LABELS[req.query.source] ? req.query.source : 'ALL';
+  const all = recordedPayments(ctx.merchant.id);
+  const shown = source === 'ALL' ? all : all.filter(function(p) { return p.source === source; });
+  // Grouped by the recorded date, newest first (the feed is already newest first).
+  const groups = [];
+  shown.forEach(function(p) {
+    const last = groups[groups.length - 1];
+    if (last && last.date === p.date) last.payments.push(p);
+    else groups.push({ date: p.date, payments: [p] });
+  });
+  renderMerchant(res, 'merchant-history', ctx, { groups: groups, source: source, totalRecorded: all.length });
+});
+
+app.get('/merchant/history/:paymentId', function(req, res) {
+  const ctx = consoleMerchant(req);
+  const payment = recordedPayments(ctx.merchant.id).find(function(p) { return p.id && p.id === req.params.paymentId; }) || null;
+  res.status(payment ? 200 : 404);
+  renderMerchant(res, 'merchant-payment', ctx, { payment: payment });
+});
+
+app.get('/merchant/insights', function(req, res) {
+  const ctx = consoleMerchant(req);
+  const merchant = ctx.merchant;
+  const seedMetrics = campaignSeedMetrics[merchant.id] || null;
+  // Everything on this page is fixed SAMPLE data shipped with the prototype. The prototype keeps no
+  // per-hour, per-weekday or dated history, so none of it is a measurement of this shop.
   const profile = getMerchantHourlyProfile(merchant.id);
   const profileMax = Math.max.apply(null, profile) || 1;
   const profileSum = profile.reduce(function(s, v) { return s + v; }, 0) || 1;
   const baselineDailyPayments = seedMetrics ? Math.round(seedMetrics.payments / 7) : 20;
-
-  // Illustrative hourly shape, hours 8am-9pm (indices 8-21). Counts are a modelled distribution of
-  // the illustrative daily average, not recorded transactions.
   const chartHours = profile.slice(8, 22).map(function(weight, i) {
     const h = i + 8;
-    return {
-      label: h < 12 ? h + 'am' : h === 12 ? '12pm' : (h - 12) + 'pm',
-      count: Math.round(baselineDailyPayments * weight / profileSum),
-      height: Math.round(100 * weight / profileMax)
-    };
+    return { label: h < 12 ? h + 'am' : h === 12 ? '12pm' : (h - 12) + 'pm',
+      count: Math.round(baselineDailyPayments * weight / profileSum), height: Math.round(100 * weight / profileMax) };
   });
-
-  // Illustrative weekly shape. Labelled Day 1-7 because the prototype has no dated history to map
-  // these onto real weekdays, and calling them "last 7 days" would assert a range it cannot support.
   const rawDaily = seedMetrics ? seedMetrics.dailyPayments : [15, 14, 16, 18, 20, 22, 12];
   const maxDaily = Math.max.apply(null, rawDaily) || 1;
-  const weeklyData = rawDaily.map(function(v, i) {
-    return { label: 'Day ' + (i + 1), payments: v, height: Math.round(100 * v / maxDaily) };
-  });
-
+  const weeklyData = rawDaily.map(function(v, i) { return { label: 'Day ' + (i + 1), payments: v, height: Math.round(100 * v / maxDaily) }; });
   const peakIdx = profile.indexOf(profileMax);
-  const peakLabel = peakIdx < 12 ? peakIdx + 'am' : peakIdx === 12 ? '12pm' : (peakIdx - 12) + 'pm';
-  const peakEndLabel = (peakIdx + 1) < 12 ? (peakIdx + 1) + 'am' : (peakIdx + 1) === 12 ? '12pm' : (peakIdx - 11) + 'pm';
-
-  // LIVE figures: recorded payments only.
-  const lm = campaign.metrics;
-  const liveSales = money(lm.smartMatchSales + lm.sharedVouchSales + lm.directScanSales);
-  const liveKpis = {
-    payments: lm.payments,
-    sales: liveSales.toFixed(2),
-    // An average basket needs at least one recorded payment; otherwise there is nothing to average.
-    avgBasket: lm.payments > 0 ? (liveSales / lm.payments).toFixed(2) : null,
-    rewardCost: lm.rewardCost.toFixed(2),
-    successFees: campaign.platformFeeAccrued.toFixed(2)
-  };
-
-  // DEMO baseline figures, shown in their own card and never merged into the live ones.
-  const baselineSales = seedMetrics
-    ? money(seedMetrics.smartMatchSales + seedMetrics.sharedVouchSales + seedMetrics.directScanSales)
-    : 0;
+  const hourLabel = function(h) { return h < 12 ? h + 'am' : h === 12 ? '12pm' : (h - 12) + 'pm'; };
+  const baselineSales = seedMetrics ? money(seedMetrics.smartMatchSales + seedMetrics.sharedVouchSales + seedMetrics.directScanSales) : 0;
   const baselineKpis = seedMetrics ? {
-    payments: seedMetrics.payments,
-    sales: baselineSales.toFixed(2),
+    payments: seedMetrics.payments, sales: baselineSales.toFixed(2),
     avgBasket: seedMetrics.payments > 0 ? (baselineSales / seedMetrics.payments).toFixed(2) : null,
-    dailyAverage: baselineDailyPayments,
-    peakHour: peakLabel + '-' + peakEndLabel
+    dailyAverage: baselineDailyPayments, peakHour: hourLabel(peakIdx) + '–' + hourLabel(peakIdx + 1)
   } : null;
-
-  // Channel mix is reported twice - live and illustrative - so neither can borrow the other's volume.
-  function channelMix(smartMatch, sharedVouch, directScan) {
-    const total = smartMatch + sharedVouch + directScan;
-    function entry(count) {
-      return { count: count, pct: total > 0 ? Math.round(100 * count / total) : 0 };
-    }
-    return {
-      total: total,
-      smartMatch: entry(smartMatch), sharedVouch: entry(sharedVouch), directScan: entry(directScan)
-    };
-  }
-  const liveAcquisition = channelMix(lm.smartMatchPayments, lm.sharedVouchPayments, lm.directScanPayments);
-  const baselineAcquisition = seedMetrics
-    ? channelMix(seedMetrics.smartMatchPayments, seedMetrics.sharedVouchPayments, seedMetrics.directScanPayments)
-    : null;
-
-  // Illustrative busy-period shape: the hourly profile weighted per weekday. Not a measurement.
-  const heatmapHourLabels = ['9am','10am','11am','12pm','1pm','2pm','3pm','4pm','5pm','6pm','7pm','8pm'];
+  const heatmapHourLabels = ['9am', '10am', '11am', '12pm', '1pm', '2pm', '3pm', '4pm', '5pm', '6pm', '7pm', '8pm'];
   const heatWeekLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const heatMax = profileMax * Math.max.apply(null, HEATMAP_DAY_WEIGHTS);
   const heatmapData = heatWeekLabels.map(function(day, d) {
-    return {
-      day: day,
-      cells: heatmapHourLabels.map(function(hlabel, hi) {
-        const h = hi + 9;
-        const raw = profile[h] * HEATMAP_DAY_WEIGHTS[d];
-        const intensity = Math.round(100 * raw / heatMax);
-        return {
-          hourLabel: hlabel,
-          intensity: intensity,
-          cls: intensity < 15 ? 'heat-0' : intensity < 35 ? 'heat-1' : intensity < 55 ? 'heat-2' : intensity < 75 ? 'heat-3' : 'heat-4'
-        };
-      })
-    };
+    return { day: day, cells: heatmapHourLabels.map(function(hlabel, hi) {
+      const intensity = Math.round(100 * profile[hi + 9] * HEATMAP_DAY_WEIGHTS[d] / heatMax);
+      return { hourLabel: hlabel, intensity: intensity,
+        level: intensity < 20 ? 'Quiet' : intensity < 45 ? 'Moderate' : intensity < 70 ? 'Busy' : 'Peak',
+        cls: intensity < 15 ? 'heat-0' : intensity < 35 ? 'heat-1' : intensity < 55 ? 'heat-2' : intensity < 75 ? 'heat-3' : 'heat-4' };
+    }) };
   });
+  const sampleSources = seedMetrics ? sourceMix({ smartMatchPayments: seedMetrics.smartMatchPayments,
+    sharedVouchPayments: seedMetrics.sharedVouchPayments, directScanPayments: seedMetrics.directScanPayments }) : null;
+  renderMerchant(res, 'merchant-insights', ctx, { baselineKpis: baselineKpis, chartHours: chartHours, weeklyData: weeklyData,
+    heatmapData: heatmapData, heatmapHourLabels: heatmapHourLabels, sampleSources: sampleSources });
+});
 
-  const insights = generateMerchantInsights(merchant, campaign, seedMetrics, profile, weeklyData, liveAcquisition);
-
-  res.render('merchant-report', {
-    merchants: merchantList, merchant: merchant, campaign: campaign,
-    // Dietary capabilities: offered only for platform-registered merchants (see POST /merchant/dietary).
+app.get('/merchant/settings', function(req, res) {
+  const ctx = consoleMerchant(req);
+  renderMerchant(res, 'merchant-settings', ctx, {
     merchantDietaryOptions: merchantDietaryOptions,
-    canDeclareDietary: true,
-    dietaryCapabilities: merchantDietaryCapabilities(merchant),
+    dietaryCapabilities: merchantDietaryCapabilities(ctx.merchant),
     dietarySaved: req.query.saved === 'dietary',
-    tab: 'report',
-    liveKpis: liveKpis,
-    baselineKpis: baselineKpis,
-    chartHours: chartHours,
-    weeklyData: weeklyData,
-    heatmapData: heatmapData,
-    heatmapHourLabels: heatmapHourLabels,
-    liveAcquisition: liveAcquisition,
-    baselineAcquisition: baselineAcquisition,
-    insights: insights,
-    // Only payments this prototype actually recorded may appear in the live feed. Illustrative seed
-    // rows are excluded here; they are summarised in the labelled baseline card instead.
-    recentPayments: merchantPaymentFeed.filter(function(p) {
-      return p.merchantId === merchant.id && !p.illustrative;
-    }).slice(0, 8)
+    error: req.query.error === 'dietary' ? 'dietary' : req.query.error === 'shop' ? 'shop' : null
   });
 });
 
 app.post('/merchant/start-preparing', function(req, res) { res.redirect('/merchant'); });
 app.post('/merchant/mark-ready', function(req, res) { res.redirect('/merchant'); });
 // The merchant's own dietary capabilities, saved into its existing settings record as three
-// independent flags. The merchant states what it can serve; nothing is verified on its behalf, and
-// only merchants registered on the platform may set them - an external Places listing cannot.
+// independent flags. The merchant states what it can serve; nothing is verified on its behalf.
 app.post('/merchant/dietary', function(req, res) {
   const demo = req.session.demo;
   // The submitted ID is the only thing that decides which record is written. It is a stable merchant
   // ID ("<provider>-<placeId>" for a discovered merchant), never a display name, and it is matched
-  // EXACTLY - so a stale form or a mid-edit dropdown change can never write to another merchant.
+  // EXACTLY - so a stale form or a mid-edit shop change can never write to another merchant.
   const submittedId = typeof req.body.merchantId === 'string' ? req.body.merchantId.trim() : '';
-  const tab = req.body.tab === 'results' ? 'results' : 'campaign';
-  const merchantList = fallbackMerchants.concat(Array.from(discoveredMerchants.values()));
-  const merchant = submittedId ? findMerchantById(merchantList, submittedId) : null;
+  const merchant = submittedId ? findMerchantById(merchantConsoleList(), submittedId) : null;
   if (!merchant) {
     // Missing or unknown ID: nothing is written anywhere, and the page says so.
-    return res.redirect('/merchant?tab=' + tab + '&error=dietary');
+    return res.redirect('/merchant/settings?error=dietary');
   }
-  const destination = '/merchant?merchantId=' + encodeURIComponent(merchant.id) + '&tab=' + tab;
+  const destination = '/merchant/settings?merchantId=' + encodeURIComponent(merchant.id);
   // An externally discovered merchant is a manageable account in this prototype: its settings
   // record is created on demand, keyed by that same stable ID, so rediscovering it reuses it.
   if (!findCampaign(demo, merchant.id)) registerDemoMerchant(merchant);
@@ -4358,38 +4417,6 @@ app.post('/merchant/dietary', function(req, res) {
   logDiscovery('Dietary options saved for ' + campaign.merchantId + ': ' +
     DIETARY_CAPABILITY_KEYS.filter(function(k) { return submitted[k]; }).join(', ') || 'none');
   res.redirect(destination + '&saved=dietary');
-});
-
-app.post('/merchant/offer', function(req, res) {
-  const campaign = findCampaign(req.session.demo, req.body.merchantId);
-  const reward = Number(req.body.rewardAmount);
-  const minimumSpend = Number(req.body.minimumEligibleSpend);
-  const paymentsCap = Number(req.body.maxRewardedPaymentsPerDay);
-  const budgetCap = Number(req.body.maxRewardBudgetPerDay);
-  const destination = '/merchant?merchantId=' + encodeURIComponent(req.body.merchantId || '');
-  // An empty label leaves the current one in place; anything else must pass credit-label validation
-  // before any field is written, so a rejected submission never half-applies.
-  const rawLabel = req.body.rewardLabel === '__custom__'
-    ? String(req.body.rewardLabelCustom || '').trim()
-    : String(req.body.rewardLabel || '').trim();
-  const validatedLabel = rawLabel.length === 0 ? '' : validateRewardLabel(rawLabel);
-  if (validatedLabel === null) return res.redirect(destination + '&error=label');
-  if (!campaign || !Number.isFinite(reward) || reward < 0 || reward > 50 ||
-      !Number.isFinite(minimumSpend) || minimumSpend < 0 || minimumSpend > 1000 ||
-      !Number.isInteger(paymentsCap) || paymentsCap < 1 || paymentsCap > 1000 ||
-      !Number.isFinite(budgetCap) || budgetCap < 0 || budgetCap > 100000 ||
-      timeToMinutes(req.body.startTime) === null || timeToMinutes(req.body.endTime) === null) {
-    return res.redirect(destination + '&error=invalid');
-  }
-  campaign.rewardAmount = money(reward);
-  campaign.minimumEligibleSpend = money(minimumSpend);
-  campaign.maxRewardedPaymentsPerDay = paymentsCap;
-  campaign.maxRewardBudgetPerDay = money(budgetCap);
-  campaign.startTime = req.body.startTime;
-  campaign.endTime = req.body.endTime;
-  campaign.status = req.body.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
-  if (validatedLabel) campaign.rewardLabel = validatedLabel;
-  res.redirect(destination);
 });
 // Clears the demo state of every OTHER stored session, where the configured store can enumerate
 // them. MemoryStore implements all(); the Upstash store deliberately implements only get/set/destroy

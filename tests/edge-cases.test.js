@@ -327,7 +327,7 @@ test('merchant dashboard refresh and invalid offer/claim URLs have no metric sid
   const initial = JSON.stringify({ metrics: c.metrics, redemptions: c.redemptionsToday,
     spend: c.rewardBudgetSpentToday, fee: c.platformFeeAccrued });
   for (let i = 0; i < 3; i++) {
-    const dashboard = await v.request('/merchant?merchantId=green-bowl&tab=results');
+    const dashboard = await v.request('/merchant?merchantId=green-bowl');
     assert.equal(dashboard.status, 200);
     assert.ok(!dashboard.html.includes('NaN'));
     assert.ok(!dashboard.html.includes('Infinity'));

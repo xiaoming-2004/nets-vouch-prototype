@@ -536,9 +536,9 @@ test('UI: a long merchant name and a long credit label stay constrained, not inj
 test('UI: the merchant campaign and report pages carry mobile-safe layout hooks', async function() {
   const v = visitor();
   await v.request('/home');
-  for (const path of ['/merchant?merchantId=felicia-chicken-rice&tab=campaign',
-                      '/merchant?merchantId=felicia-chicken-rice&tab=results',
-                      '/merchant/report?merchantId=felicia-chicken-rice']) {
+  await v.request('/merchant?merchantId=felicia-chicken-rice');
+  for (const path of ['/merchant', '/merchant/offer', '/merchant/offer/edit', '/merchant/offer/qr',
+                      '/merchant/history', '/merchant/insights', '/merchant/settings', '/merchant/shops']) {
     const page = await v.request(path);
     assert.equal(page.status, 200, path);
     // Every screen renders inside the fixed-width phone frame, so nothing is laid out full-bleed.
@@ -548,7 +548,7 @@ test('UI: the merchant campaign and report pages carry mobile-safe layout hooks'
       path + ' must not hard-code a width wider than a phone');
   }
   // The hourly chart is the one wide element; it must stay in its own scroll container.
-  const report = await v.request('/merchant/report?merchantId=felicia-chicken-rice');
+  const report = await v.request('/merchant/insights');
   assert.match(report.html, /trend-chart--hourly-wrap/,
     'the wide hourly chart must stay inside its scroll wrapper rather than widening the page');
 });
@@ -556,7 +556,8 @@ test('UI: the merchant campaign and report pages carry mobile-safe layout hooks'
 test('UI: the reward controls are a properly labelled, keyboard-reachable group', async function() {
   const v = visitor();
   await v.request('/home');
-  const page = await v.request('/merchant?merchantId=felicia-chicken-rice&tab=campaign');
+  await v.request('/merchant?merchantId=felicia-chicken-rice');
+  const page = await v.request('/merchant/offer/edit');
 
   // The radio set is a real group with an accessible name and its hint associated.
   assert.match(page.html, /<fieldset class="field">/);

@@ -1,0 +1,61 @@
+<%- include('partials/start', { title: 'Sample business insights · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<a class="m-back" href="/merchant/history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Payment history</a>
+<div class="m-title"><h1>Sample business insights</h1></div>
+<p class="m-sample-note"><span class="m-chip m-chip--sample">Sample data</span>Illustrative baseline for <%= merchant.merchantName %>: fixed sample data shipped with the prototype. It is not recorded activity and is never added to your figures.</p>
+
+<% if (baselineKpis) { %>
+<section class="m-panel is-illustrative">
+<h2 class="m-panel-title">Sample totals</h2>
+<div class="m-pair m-pair--4">
+<div class="roi-stat"><small>Sample payments</small><b><%= baselineKpis.payments %></b></div>
+<div class="roi-stat"><small>Sample sales</small><b>$<%= baselineKpis.sales %></b></div>
+<div class="roi-stat"><small>Sample average spend</small><b><%= baselineKpis.avgBasket ? '$' + baselineKpis.avgBasket : '—' %></b></div>
+<div class="roi-stat"><small>Sample busiest hour</small><b><%= baselineKpis.peakHour %></b></div>
+</div>
+</section>
+<% } %>
+
+<section class="m-panel is-illustrative">
+<h2 class="m-panel-title">Typical busy hours</h2>
+<div class="trend-chart--hourly-wrap"><div class="trend-chart trend-chart--hourly">
+<% chartHours.forEach(function(h) { %><div class="trend-col"><span class="trend-count"><%= h.count || '' %></span><div class="trend-bar" style="height:<%= h.height %>%"></div><span class="trend-date"><%= h.label %></span></div><% }); %>
+</div></div>
+<p class="m-caption">Sample shape of a typical day<% if (baselineKpis) { %> (about <%= baselineKpis.dailyAverage %> payments)<% } %>. The prototype keeps no per-hour history.</p>
+</section>
+
+<section class="m-panel is-illustrative">
+<h2 class="m-panel-title">Sample week</h2>
+<div class="trend-chart">
+<% weeklyData.forEach(function(d) { %><div class="trend-col"><span class="trend-count"><%= d.payments %></span><div class="trend-bar" style="height:<%= d.height %>%"></div><span class="trend-date"><%= d.label %></span></div><% }); %>
+</div>
+<p class="m-caption">Seven sample days with no dates. The prototype keeps no dated history, so this is not last week.</p>
+</section>
+
+<details class="m-panel m-expand is-illustrative">
+<summary><span>Weekday and hour pattern</span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
+<div class="m-expand-body">
+<div class="heatmap-wrap">
+<div class="heatmap-header"><span class="heatmap-day-spacer"></span><div class="heatmap-hour-labels"><% heatmapHourLabels.forEach(function(h) { %><span><%= h %></span><% }); %></div></div>
+<div class="heatmap-grid">
+<% heatmapData.forEach(function(row) { %><div class="heatmap-row"><span class="heatmap-day"><%= row.day %></span><% row.cells.forEach(function(cell) { %><div class="heatmap-cell <%= cell.cls %>" title="<%= row.day %> <%= cell.hourLabel %>: <%= cell.level %> (sample)"></div><% }); %></div><% }); %>
+</div>
+<div class="heatmap-legend"><span>Quiet</span><div class="heat-legend-swatch heat-0"></div><div class="heat-legend-swatch heat-1"></div><div class="heat-legend-swatch heat-2"></div><div class="heat-legend-swatch heat-3"></div><div class="heat-legend-swatch heat-4"></div><span>Busy</span></div>
+</div>
+<p class="m-caption">Sample weekday shape. The prototype keeps no weekday history.</p>
+</div>
+</details>
+
+<% if (sampleSources) { %>
+<details class="m-panel m-expand is-illustrative">
+<summary><span>Sample customer sources</span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
+<div class="m-expand-body">
+<div class="m-bars">
+<% sampleSources.rows.forEach(function(row) { %><div class="m-bar-row"><div class="m-bar-label"><b><%= row.label %></b><small><%= row.count %> sample payments</small></div><div class="chart-track" aria-hidden="true"><div class="chart-fill chart-fill--<%= row.key %>" style="width:<%= row.width %>%"></div></div></div><% }); %>
+</div>
+<p class="m-caption">Sample data, kept separate from the recorded sources on Overview.</p>
+</div>
+</details>
+<% } %>
+<p class="m-caption m-center">These figures are separate from recorded payments.</p>
+<a class="m-link m-link--red m-center-link" href="/merchant/history"><span aria-hidden="true">‹ </span>Back to history</a>
+<%- include('partials/end', { active: 'history', merchantNav: true }) %>

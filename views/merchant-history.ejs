@@ -1,0 +1,27 @@
+<%- include('partials/start', { title: 'Payment history · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<%- include('partials/merchant-head', { returnTo: 'history' }) %>
+<div class="m-title"><h1>Payment history</h1><p>Recorded in this prototype since last demo reset</p></div>
+<form method="GET" action="/merchant/history" class="m-filter" data-auto-submit>
+<label class="m-field"><span class="visually-hidden">Show payments from</span><select name="source">
+<option value="ALL" <%= source === 'ALL' ? 'selected' : '' %>>All recorded payments</option>
+<% Object.keys(sourceLabels).forEach(function(key) { %><option value="<%= key %>" <%= source === key ? 'selected' : '' %>><%= sourceLabels[key] %> only</option><% }); %>
+</select></label>
+<noscript><button class="button button--outline" type="submit">Show</button></noscript>
+</form>
+<% if (!groups.length) { %>
+<div class="m-panel m-empty">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h5"/></svg>
+<div><strong><%= totalRecorded ? 'No ' + sourceLabels[source] + ' payments yet' : 'No payments recorded yet' %></strong>
+<p><%= totalRecorded ? 'Choose “All recorded payments” to see the others.' : 'Complete a simulated payment in the customer app to see it here.' %></p></div>
+</div>
+<% } else { %>
+<% groups.forEach(function(group) { %>
+<section class="m-panel m-list" aria-label="Payments on <%= group.date %>">
+<h2 class="m-date"><%= group.date %></h2>
+<% group.payments.forEach(function(p) { %><%- include('partials/merchant-payment-row', { p: p }) %><% }); %>
+</section>
+<% }); %>
+<p class="m-caption">Amounts paid by NETS. Tap a payment for its details.</p>
+<% } %>
+<a class="m-panel m-nav-row" href="/merchant/insights"><span><strong>Sample business insights</strong><small>Illustrative charts · not recorded activity</small></span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
+<%- include('partials/end', { active: 'history', merchantNav: true }) %>

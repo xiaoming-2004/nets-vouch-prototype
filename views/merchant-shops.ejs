@@ -1,0 +1,6 @@
+<%- include('partials/start', { title: 'Change demo merchant', mode: 'merchant', page: 'merchant' }) %>
+<a class="m-back" href="<%= { overview: '/merchant', offer: '/merchant/offer', history: '/merchant/history', settings: '/merchant/settings' }[returnTo] %>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>Back</a>
+<section class="m-panel m-shop-page">
+<%- include('partials/merchant-shop-list', { returnTo: returnTo, listId: 'page' }) %>
+</section>
+<%- include('partials/end', { active: returnTo, merchantNav: true }) %>

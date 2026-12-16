@@ -1,0 +1,67 @@
+<%- include('partials/start', { title: 'Overview · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<%- include('partials/merchant-head', { returnTo: 'overview' }) %>
+<div class="m-title"><h1>Overview</h1><p>Since last demo reset</p></div>
+
+<section class="m-panel m-stats" aria-label="Activity since last demo reset">
+<div class="m-stat"><small>Sales</small><b>$<%= stats.sales.toFixed(2) %></b></div>
+<div class="m-stat"><small>Payments</small><b><%= stats.payments %></b></div>
+<div class="m-stat"><small>Credit issued</small><b>$<%= stats.creditIssued.toFixed(2) %></b></div>
+<div class="m-stat"><small>Illustrative fees</small><b>$<%= stats.fees.toFixed(2) %></b></div>
+</section>
+<p class="m-caption">Sales are full purchase amounts. Fees are illustrative, not billed.</p>
+
+<section class="m-panel m-offer-line">
+<p class="m-status m-status--<%= offer.running ? 'on' : 'off' %>"><span class="m-dot" aria-hidden="true"></span>Offer <%= offer.running ? 'running' : 'paused' %></p>
+<p class="m-offer-summary"><%= offer.summary %></p>
+<% if (offer.note) { %><p class="m-note"><%= offer.note %></p><% } %>
+<a class="m-link m-link--red" href="/merchant/offer">Manage offer<span aria-hidden="true"> ›</span></a>
+</section>
+
+<section class="m-section" aria-labelledby="recent-title">
+<h2 id="recent-title">Recent payments</h2>
+<% if (recentPayments.length) { %>
+<div class="m-panel m-list">
+<% recentPayments.forEach(function(p) { %><%- include('partials/merchant-payment-row', { p: p, showDate: true }) %><% }); %>
+<p class="m-list-note">Amounts paid by NETS.</p>
+<a class="m-link m-link--red m-list-foot" href="/merchant/history">View all payments<span aria-hidden="true"> ›</span></a>
+</div>
+<% } else { %>
+<div class="m-panel m-empty">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h5"/></svg>
+<div><strong>No payments recorded yet</strong><p>Complete a simulated payment in the customer app to see it here.</p>
+<a class="m-link m-link--red" href="/home">Return to customer app<span aria-hidden="true"> ›</span></a></div>
+</div>
+<% } %>
+</section>
+
+<details class="m-panel m-expand">
+<summary><span>Where customers came from</span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
+<div class="m-expand-body">
+<% if (sources.total === 0) { %>
+<p class="m-empty-line">No payments yet, so there are no customer sources to show.</p>
+<% } else { %>
+<div class="m-bars" aria-label="Payments by source">
+<% sources.rows.forEach(function(row) { %><div class="m-bar-row"><div class="m-bar-label"><b><%= row.label %></b><small><%= row.count %> payment<%= row.count === 1 ? '' : 's' %> · $<%= row.sales.toFixed(2) %></small></div><div class="chart-track" aria-hidden="true"><div class="chart-fill chart-fill--<%= row.key %>" style="width:<%= row.width %>%"></div></div></div><% }); %>
+</div>
+<p class="m-caption">Recorded payments and their full purchase amounts since last demo reset.</p>
+<% } %>
+</div>
+</details>
+
+<details class="m-panel m-expand">
+<summary><span>More activity</span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
+<div class="m-expand-body">
+<% var _m = campaign.metrics; function _rate(n, d) { return d > 0 ? Math.round(100 * n / d) + '%' : '—'; } %>
+<dl class="m-rows">
+<div><dt>Matches shown</dt><dd><%= _m.smartMatchShown %></dd></div>
+<div><dt>Matches accepted</dt><dd><%= _m.smartMatchAccepted %></dd></div>
+<div><dt>Payments from matches</dt><dd><%= _m.smartMatchPayments %></dd></div>
+<div><dt>Smart Match conversion</dt><dd><%= _rate(_m.smartMatchPayments, _m.smartMatchShown) %></dd></div>
+<div><dt>Shared Vouch claims</dt><dd><%= _m.sharedVouchClaims %></dd></div>
+<div><dt>Shared Vouch conversion</dt><dd><%= _rate(_m.sharedVouchPayments, _m.sharedVouchClaims) %></dd></div>
+<div><dt>QR scans</dt><dd><%= _m.scans %></dd></div>
+</dl>
+<p class="m-caption">Since last demo reset. Conversion is payments ÷ matches shown, or payments ÷ Shared Vouch claims; “—” means nothing to measure yet.</p>
+</div>
+</details>
+<%- include('partials/end', { active: 'overview', merchantNav: true }) %>

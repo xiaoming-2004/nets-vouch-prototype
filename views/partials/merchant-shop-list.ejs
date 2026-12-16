@@ -1,0 +1,11 @@
+<div class="result-sheet-head"><h3 id="shop-<%= listId %>-title">Change demo merchant</h3><% if (listId === 'sheet') { %><button class="sheet-close m-close" type="button" data-sheet-close>Close</button><% } %></div>
+<form method="POST" action="/merchant/select" class="m-shop-form" data-shop-chooser>
+<input type="hidden" name="returnTo" value="<%= returnTo %>">
+<label class="m-field m-search"><span>Search shops</span><input type="search" placeholder="Shop name" autocomplete="off" data-shop-filter aria-controls="shops-<%= listId %>"></label>
+<div class="m-shop-options" id="shops-<%= listId %>" role="radiogroup" aria-label="Shops">
+<% merchants.forEach(function(item) { %><label class="m-shop-option" data-shop-name="<%= item.merchantName.toLowerCase() %>"><input type="radio" name="merchantId" value="<%= item.id %>" <%= item.id === merchant.id ? 'checked' : '' %>><span class="m-avatar m-avatar--sm" aria-hidden="true"><%= item.merchantName.charAt(0).toUpperCase() %></span><span class="m-shop-option-name"><%= item.merchantName %></span><svg class="m-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></label><% }); %>
+</div>
+<p class="m-empty-filter" data-shop-filter-empty hidden>No shop matches that name.</p>
+<p class="m-hint">Choose a shop to see its own offer, payments and settings.</p>
+<button class="button" type="submit">Use selected shop</button>
+</form>

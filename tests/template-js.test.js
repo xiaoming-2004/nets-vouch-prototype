@@ -76,8 +76,11 @@ test('every inline <script> block in a template is syntactically valid JavaScrip
       checked += 1;
     }
   }
-  // Guard against this check silently passing because the extraction stopped finding anything.
-  assert.ok(checked >= 1, 'expected at least one inline script block to check, found ' + checked);
+  // The merchant redesign moved the last inline script (the old report page) into public/js, so
+  // templates may legitimately carry none. Guard instead against the extractor silently breaking:
+  // it must still find a block in a known sample.
+  assert.equal(inlineScripts('<p></p><script>var a = 1;</script><script src="x.js"></script>').length, 1,
+    'the inline-script extractor must still find inline blocks (checked ' + checked + ' in templates)');
 });
 
 test('every public JavaScript file is syntactically valid', function() {

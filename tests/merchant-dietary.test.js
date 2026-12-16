@@ -131,7 +131,7 @@ test('DIET 1: all three checkboxes save independently, and several can be select
   // Shipped demo data seeds this merchant's own list (vegetarian); everything else starts off.
   assert.deepEqual(campaignOf(PLATFORM_ID).dietaryCapabilities, { halal: false, vegetarian: true, vegan: false });
   clearAllCapabilities();
-  const page = await v.request('/merchant?merchantId=' + PLATFORM_ID);
+  const page = await v.request('/merchant/settings?merchantId=' + PLATFORM_ID);
   assert.match(page.html, /name="halal" type="checkbox"|type="checkbox" name="halal"/);
   assert.match(page.html, /type="checkbox" name="vegetarian"/);
   assert.match(page.html, /type="checkbox" name="vegan"/);
@@ -147,11 +147,11 @@ test('DIET 1: all three checkboxes save independently, and several can be select
   // Several boxes at once.
   await v.request('/merchant/dietary', { merchantId: PLATFORM_ID, halal: 'on', vegetarian: 'on', vegan: 'on' }, true);
   assert.deepEqual(campaignOf(PLATFORM_ID).dietaryCapabilities, { halal: true, vegetarian: true, vegan: true });
-  const after = await v.request('/merchant?merchantId=' + PLATFORM_ID + '&saved=dietary');
+  const after = await v.request('/merchant/settings?merchantId=' + PLATFORM_ID + '&saved=dietary');
   ['halal', 'vegetarian', 'vegan'].forEach(function(key) {
     assert.match(after.html, new RegExp('name="' + key + '" checked'), key + ' comes back ticked');
   });
-  assert.match(after.html, /Dietary options saved\./);
+  assert.match(after.html, /Changes saved\./);
 
   // Unticking is a real change: an absent box means false.
   await v.request('/merchant/dietary', { merchantId: PLATFORM_ID, vegetarian: 'on' }, true);
@@ -343,6 +343,7 @@ test('DIET 9: unrelated Smart Match ranking still works with no dietary preferen
 const EXTERNAL_PLACE = 'ChIJExternalPlaceIdForTesting';
 const EXTERNAL_ID = 'google-' + EXTERNAL_PLACE;
 const EXTERNAL_NAME = 'Nasi Padang Corner';
+const EXTERNAL_NAME_HTML = '<strong class="m-shop-name">' + EXTERNAL_NAME + '</strong>';
 
 function externalPlace(metres, name) {
   return { id: EXTERNAL_PLACE, displayName: { text: name || EXTERNAL_NAME }, primaryType: 'restaurant',
@@ -364,9 +365,12 @@ async function discoverExternal(v, options) {
 test('EXT 1: the Dietary options card renders for an external merchant, under the selector', async function() {
   const v = visitor();
   await discoverExternal(v);
-  const page = await v.request('/merchant?merchantId=' + EXTERNAL_ID);
+  const page = await v.request('/merchant/settings?merchantId=' + EXTERNAL_ID);
   assert.equal(page.status, 200);
-  assert.match(page.html, new RegExp('<option value="' + EXTERNAL_ID + '"[^>]*selected'),
+  assert.ok(page.html.includes(EXTERNAL_NAME_HTML), 'the settings page names the shop it is for');
+  // The discovered merchant is selectable in the shop chooser, and is the one currently open.
+  const chooser = await v.request('/merchant/shops');
+  assert.match(chooser.html, new RegExp('<input type="radio" name="merchantId" value="' + EXTERNAL_ID + '" checked'),
     'the discovered merchant is selectable');
   // All three checkboxes, with the exact labels.
   assert.match(page.html, /type="checkbox" name="halal"/);
@@ -376,12 +380,12 @@ test('EXT 1: the Dietary options card renders for an external merchant, under th
   assert.match(page.html, /<span>Vegetarian options available<\/span>/);
   assert.match(page.html, /<span>Vegan options available<\/span>/);
   assert.ok(!/checked/.test(page.html.slice(page.html.indexOf('dietary-checks'),
-    page.html.indexOf('Save dietary options'))), 'nothing is ticked until the merchant saves');
-  // Directly below the merchant selector: the dietary form comes before the campaign form.
-  assert.ok(page.html.indexOf('action="/merchant/dietary"') > page.html.indexOf('class="merchant-picker"'),
-    'the card sits below the selector');
-  assert.ok(page.html.indexOf('action="/merchant/dietary"') < page.html.indexOf('action="/merchant/offer"'),
-    'and above the campaign form, so it is immediately visible');
+    page.html.indexOf('Save changes'))), 'nothing is ticked until the merchant saves');
+  // Directly below the shop identity, with no offer form competing for the screen.
+  assert.ok(page.html.indexOf('action="/merchant/dietary"') > page.html.indexOf('class="m-panel m-identity"'),
+    'the card sits below the shop identity');
+  assert.ok(page.html.indexOf('class="m-panel m-identity"') !== -1);
+  assert.equal(page.html.indexOf('action="/merchant/offer"'), -1, 'the offer form lives on My offer, not Settings');
 });
 
 test('EXT 2: an external merchant saves several options into campaign.dietaryCapabilities', async function() {
@@ -398,7 +402,7 @@ test('EXT 2: an external merchant saves several options into campaign.dietaryCap
   assert.deepEqual(campaign.dietaryCapabilities, { halal: true, vegetarian: true, vegan: false });
   assert.deepEqual(merchantDietaryCapabilitiesForTest({ id: EXTERNAL_ID, source: 'GOOGLE' }),
     { halal: true, vegetarian: true, vegan: false });
-  const page = await v.request('/merchant?merchantId=' + EXTERNAL_ID);
+  const page = await v.request('/merchant/settings?merchantId=' + EXTERNAL_ID);
   assert.match(page.html, /name="halal" checked/);
   assert.match(page.html, /name="vegetarian" checked/);
   assert.ok(!/name="vegan" checked/.test(page.html));
@@ -407,24 +411,31 @@ test('EXT 2: an external merchant saves several options into campaign.dietaryCap
 test('EXT 3: the saved declaration survives tab switches, the customer view and a location change', async function() {
   const v = visitor();
   await discoverExternal(v);
-  await v.request('/merchant/dietary', { merchantId: EXTERNAL_ID, vegan: 'on' }, true);
+  const saved = await v.request('/merchant/dietary', { merchantId: EXTERNAL_ID, vegan: 'on' }, true);
+  await v.request(saved.location);
   const expected = { halal: false, vegetarian: false, vegan: true };
 
-  // Campaign -> Results -> Campaign.
-  const results = await v.request('/merchant?merchantId=' + EXTERNAL_ID + '&tab=results');
-  assert.match(results.html, /name="vegan" checked/, 'kept on the Results tab');
-  const campaignTab = await v.request('/merchant?merchantId=' + EXTERNAL_ID + '&tab=campaign');
-  assert.match(campaignTab.html, /name="vegan" checked/, 'and back on the Campaign tab');
+  // Settings -> Overview -> My offer -> History -> Settings: the console stays on this shop.
+  for (const path of ['/merchant', '/merchant/offer', '/merchant/history']) {
+    const page = await v.request(path);
+    assert.equal(page.status, 200, path);
+    assert.ok(page.html.includes(EXTERNAL_NAME_HTML), path + ' stays on the discovered merchant');
+  }
+  const back = await v.request('/merchant/settings');
+  assert.match(back.html, /name="vegan" checked/, 'and the declaration is kept on returning to Settings');
 
   // Back to the customer view, then a different location, then the merchant view again.
   await v.request('/home');
   await v.request('/location', { latitude: '1.3000', longitude: '103.8500' });
   await v.request('/smart-match/result');
   assert.deepEqual(campaignOf(EXTERNAL_ID).dietaryCapabilities, expected, 'unchanged by a location change');
-  const again = await v.request('/merchant?merchantId=' + EXTERNAL_ID);
+  const again = await v.request('/merchant/settings?merchantId=' + EXTERNAL_ID);
   assert.match(again.html, /name="vegan" checked/);
-  assert.match(again.html, new RegExp('<option value="' + EXTERNAL_ID + '"'),
-    'and the discovered merchant stays in the selector after moving');
+  assert.match((await v.request('/merchant/shops')).html, new RegExp('<input type="radio" name="merchantId" value="' + EXTERNAL_ID + '"'),
+    'and the discovered merchant stays in the chooser after moving');
+  // A customer location change and a fresh Smart Match never switch the merchant console.
+  assert.equal((await v.state()).merchantConsoleId, EXTERNAL_ID);
+  assert.ok((await v.request('/merchant')).html.includes(EXTERNAL_NAME_HTML));
 });
 
 test('EXT 4: rediscovering the same provider place ID reuses its saved settings', async function() {
@@ -620,8 +631,8 @@ test('LAYOUT: the dietary checkbox CSS overrides width, min-height and padding f
     'visible keyboard focus is kept');
 
   // No global input or form styling was touched, and the markup keeps native checkboxes.
-  const view = require('fs').readFileSync(require('path').join(__dirname, '..', 'views', 'merchant.ejs'), 'utf8');
-  assert.match(view, /class="card dietary-card"/, 'the card carries its own class');
+  const view = require('fs').readFileSync(require('path').join(__dirname, '..', 'views', 'merchant-settings.ejs'), 'utf8');
+  assert.match(view, /class="m-panel dietary-card"/, 'the card carries its own class');
   assert.ok(!/class="field"[^>]*>\s*<legend class="field-label">Dietary/.test(view),
     'the card no longer reuses the global .field styling');
   assert.equal((view.match(/type="checkbox"/g) || []).length, 1, 'one native checkbox input, rendered per option');
@@ -631,11 +642,11 @@ test('LAYOUT: the dietary checkbox CSS overrides width, min-height and padding f
 test('LAYOUT: the dietary card stays directly below the merchant selector at mobile width', async function() {
   const v = visitor();
   await discoverExternal(v);
-  const page = await v.request('/merchant?merchantId=' + EXTERNAL_ID);
-  const selector = page.html.indexOf('class="merchant-picker"');
+  const page = await v.request('/merchant/settings?merchantId=' + EXTERNAL_ID);
+  const identity = page.html.indexOf('class="m-panel m-identity"');
   const card = page.html.indexOf('action="/merchant/dietary"');
-  const campaign = page.html.indexOf('action="/merchant/offer"');
-  assert.ok(selector < card && card < campaign, 'selector -> dietary card -> campaign form');
+  const switcher = page.html.indexOf('href="/merchant/shops?from=settings"');
+  assert.ok(identity !== -1 && identity < card && card < switcher, 'shop identity -> dietary card -> switch merchant');
   // Each option is one label row wrapping one native checkbox plus its text.
   ['Halal', 'Vegetarian options available', 'Vegan options available'].forEach(function(label) {
     assert.match(page.html, new RegExp('<label class="dietary-check"><input type="checkbox" name="\\w+"[^>]*><span>' +
@@ -662,7 +673,7 @@ function allOtherFingerprints(exceptIds) {
     .map(function(c) { return c.merchantId + '=' + JSON.stringify(c); }).sort();
 }
 function checkedBoxes(html) {
-  const area = html.slice(html.indexOf('dietary-checks'), html.indexOf('Save dietary options'));
+  const area = html.slice(html.indexOf('dietary-checks'), html.indexOf('Save changes'));
   return ['halal', 'vegetarian', 'vegan'].filter(function(key) {
     return new RegExp('name="' + key + '" checked').test(area);
   });
@@ -673,8 +684,8 @@ test('ISOLATION 1: saving one merchant never changes another merchant\'s options
   await v.request('/home');
   clearAllCapabilities();
   // Both start with nothing listed.
-  const pageA0 = await v.request('/merchant?merchantId=' + MERCHANT_A);
-  const pageB0 = await v.request('/merchant?merchantId=' + MERCHANT_B);
+  const pageA0 = await v.request('/merchant/settings?merchantId=' + MERCHANT_A);
+  const pageB0 = await v.request('/merchant/settings?merchantId=' + MERCHANT_B);
   assert.deepEqual(checkedBoxes(pageA0.html), [], 'Merchant A starts with no options');
   assert.deepEqual(checkedBoxes(pageB0.html), [], 'Merchant B starts with no options');
   const untouchedBefore = allOtherFingerprints([MERCHANT_A, MERCHANT_B]);
@@ -683,16 +694,16 @@ test('ISOLATION 1: saving one merchant never changes another merchant\'s options
 
   // Save Halal for A only.
   await v.request('/merchant/dietary', { merchantId: MERCHANT_A, halal: 'on' }, true);
-  assert.deepEqual(checkedBoxes((await v.request('/merchant?merchantId=' + MERCHANT_A)).html), ['halal'],
+  assert.deepEqual(checkedBoxes((await v.request('/merchant/settings?merchantId=' + MERCHANT_A)).html), ['halal'],
     'Merchant A shows Halal checked');
-  assert.deepEqual(checkedBoxes((await v.request('/merchant?merchantId=' + MERCHANT_B)).html), [],
+  assert.deepEqual(checkedBoxes((await v.request('/merchant/settings?merchantId=' + MERCHANT_B)).html), [],
     'Merchant B is still completely unchecked');
 
   // Save Vegan for B only.
   await v.request('/merchant/dietary', { merchantId: MERCHANT_B, vegan: 'on' }, true);
-  assert.deepEqual(checkedBoxes((await v.request('/merchant?merchantId=' + MERCHANT_B)).html), ['vegan'],
+  assert.deepEqual(checkedBoxes((await v.request('/merchant/settings?merchantId=' + MERCHANT_B)).html), ['vegan'],
     'Merchant B shows Vegan only');
-  assert.deepEqual(checkedBoxes((await v.request('/merchant?merchantId=' + MERCHANT_A)).html), ['halal'],
+  assert.deepEqual(checkedBoxes((await v.request('/merchant/settings?merchantId=' + MERCHANT_A)).html), ['halal'],
     'Merchant A still shows Halal only');
 
   // Stored state matches, and nothing else moved.
@@ -742,54 +753,104 @@ test('ISOLATION 3: a missing or unknown merchant ID changes nothing and reports 
 
   assert.deepEqual(getMerchantCampaigns().map(function(c) { return c.merchantId + '=' + JSON.stringify(c); }).sort(),
     before, 'not one record was touched');
-  const page = await v.request('/merchant?merchantId=' + MERCHANT_A + '&error=dietary');
-  assert.match(page.html, /That merchant could not be found, so no dietary options were changed\./);
+  const page = await v.request('/merchant/settings?merchantId=' + MERCHANT_A + '&error=dietary');
+  assert.match(page.html, /That shop could not be found, so no dietary options were changed\./);
+  assert.match(page.html, /role="alert"/, 'the error is announced');
 });
 
 test('ISOLATION 4: the rendered page refers to ONE merchant throughout, and keeps the tab', async function() {
   const v = visitor();
   await v.request('/home');
-  for (const tab of ['campaign', 'results']) {
-    const page = await v.request('/merchant?merchantId=' + MERCHANT_B + '&tab=' + tab);
-    // Heading, selected option, and BOTH hidden merchantId fields agree.
-    assert.match(page.html, /<h1>Green Bowl<\/h1>/, 'heading is merchant B');
-    assert.match(page.html, new RegExp('<option value="' + MERCHANT_B + '"[^>]*selected'));
-    assert.ok(!new RegExp('<option value="' + MERCHANT_A + '"[^>]*selected').test(page.html));
+  await v.request('/merchant?merchantId=' + MERCHANT_A);
+  for (const path of ['/merchant/settings?merchantId=' + MERCHANT_B, '/merchant/settings']) {
+    const page = await v.request(path);
+    // Shop name, avatar initial and the hidden merchantId field all agree.
+    assert.match(page.html, /<strong class="m-shop-name">Green Bowl<\/strong>/, 'shop name is merchant B');
+    assert.ok(!page.html.includes('Woodlands Noodle Bar'), 'no trace of the previously open merchant');
+    assert.match(page.html, /<span class="m-avatar m-avatar--lg" aria-hidden="true">G<\/span>/);
     const hiddenIds = (page.html.match(/name="merchantId" value="([^"]*)"/g) || [])
       .map(function(m) { return m.replace(/.*value="/, '').replace('"', ''); });
     assert.ok(hiddenIds.length >= 1, 'the dietary form carries a hidden merchantId');
     hiddenIds.forEach(function(id) {
       assert.equal(id, MERCHANT_B, 'every form on the page posts for the SAME merchant');
     });
-    // The dietary form carries the current tab, so saving returns to the same place.
-    const dietaryForm = page.html.slice(page.html.indexOf('action="/merchant/dietary"'),
-      page.html.indexOf('Save dietary options'));
-    assert.match(dietaryForm, new RegExp('name="tab" value="' + tab + '"'));
   }
-  // Saving from the Results tab comes back to the Results tab, for that same merchant.
+  // Saving returns to Settings for that same merchant, whatever stale tab value is posted.
   const saved = await v.request('/merchant/dietary', { merchantId: MERCHANT_B, tab: 'results', vegan: 'on' }, true);
-  assert.equal(saved.location, '/merchant?merchantId=' + MERCHANT_B + '&tab=results&saved=dietary');
+  assert.equal(saved.location, '/merchant/settings?merchantId=' + MERCHANT_B + '&saved=dietary');
+  const confirmed = await v.request(saved.location);
+  assert.match(confirmed.html, /role="status"[^>]*>[\s\S]*?Changes saved\./);
 });
 
 test('ISOLATION 5: the dropdown loads the chosen merchant before any save can happen', async function() {
-  // The picker submits on change, so the page (and both hidden merchantId fields) are re-rendered
-  // for the newly chosen merchant before the dietary Save button can be pressed.
-  const script = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'script.js'), 'utf8');
-  assert.match(script, /\[data-auto-submit\] select/, 'the picker submits on change');
-  assert.match(script, /form\.submit\(\)/);
-  const view = require('fs').readFileSync(require('path').join(__dirname, '..', 'views', 'merchant.ejs'), 'utf8');
-  assert.match(view, /class="merchant-picker" data-auto-submit/);
-  assert.match(view, /<button class="text-button" type="submit">Switch<\/button>/, 'the no-JS fallback stays');
+  // Choosing a shop is a form POST that re-renders every page for the newly chosen merchant before
+  // the dietary Save button can be pressed; it works without JavaScript.
+  const view = require('fs').readFileSync(require('path').join(__dirname, '..', 'views', 'partials', 'merchant-shop-list.ejs'), 'utf8');
+  assert.match(view, /<form method="POST" action="\/merchant\/select"/);
+  assert.match(view, /<button class="button" type="submit">Use selected shop<\/button>/, 'a plain submit, no JS needed');
 
-  // And the resulting GET renders the newly chosen merchant end to end.
   const v = visitor();
   await v.request('/home');
-  const page = await v.request('/merchant?merchantId=' + MERCHANT_A + '&tab=campaign');
-  assert.match(page.html, /<h1>Woodlands Noodle Bar<\/h1>/);
-  const switched = await v.request('/merchant?merchantId=' + MERCHANT_B + '&tab=campaign');
-  assert.match(switched.html, /<h1>Green Bowl<\/h1>/);
+  await v.request('/merchant?merchantId=' + MERCHANT_A);
+  assert.match((await v.request('/merchant/settings')).html, /<strong class="m-shop-name">Woodlands Noodle Bar<\/strong>/);
+  const chosen = await v.request('/merchant/select', { merchantId: MERCHANT_B, returnTo: 'settings' }, true);
+  assert.equal(chosen.location, '/merchant/settings');
+  const switched = await v.request('/merchant/settings');
+  assert.match(switched.html, /<strong class="m-shop-name">Green Bowl<\/strong>/);
   assert.ok(!/name="merchantId" value="woodlands-noodle-bar"/.test(switched.html),
     'no stale hidden ID from the previously rendered merchant');
+  // An unknown choice changes nothing and says so.
+  const bad = await v.request('/merchant/select', { merchantId: 'google-Nope', returnTo: 'offer' }, true);
+  assert.equal(bad.location, '/merchant/offer?error=shop');
+  assert.equal((await v.state()).merchantConsoleId, MERCHANT_B);
+});
+
+test('ISOLATION 7: the console keeps its shop across pages, Smart Match and a customer location change', async function() {
+  const v = visitor();
+  await v.request('/home');
+  await v.request('/merchant/select', { merchantId: MERCHANT_B, returnTo: 'overview' }, true);
+  for (const path of ['/merchant', '/merchant/offer', '/merchant/offer/edit', '/merchant/history', '/merchant/settings', '/merchant/insights']) {
+    const page = await v.request(path);
+    assert.equal(page.status, 200, path);
+    assert.ok(page.html.includes('Green Bowl'), path + ' shows the chosen shop');
+  }
+  // Customer activity in the same browser never switches the console.
+  await v.request('/smart-match/result');
+  const offered = (await v.state()).selectedMerchantId;
+  if (offered) await v.request('/recommendation/accept', { merchantId: offered });
+  await v.request('/location', { latitude: '1.3000', longitude: '103.8500' });
+  assert.equal((await v.state()).merchantConsoleId, MERCHANT_B);
+  assert.match((await v.request('/merchant')).html, /<strong class="m-shop-name">Green Bowl<\/strong>/);
+  // Another browser has its own console selection.
+  const other = visitor();
+  await other.request('/home');
+  await other.request('/merchant/settings?merchantId=' + MERCHANT_A);
+  assert.equal((await other.state()).merchantConsoleId, MERCHANT_A);
+  assert.equal((await v.state()).merchantConsoleId, MERCHANT_B, 'one browser choosing a shop never moves another');
+});
+
+test('ISOLATION 8: a selected shop that drops out of the list falls back and says so', async function() {
+  const v = visitor();
+  await v.request('/home');
+  await v.request('/merchant?merchantId=' + MERCHANT_B);
+  // Simulate a refreshed list that no longer contains the shop (for example after a restart).
+  const stored = await v.state();
+  const id = v.sessionId();
+  stored.merchantConsoleId = 'google-ShopThatIsGone';
+  await new Promise(function(resolve, reject) {
+    demoStore.get(id, function(error, data) {
+      if (error) return reject(error);
+      data.demo = stored;
+      demoStore.set(id, data, function(err) { if (err) reject(err); else resolve(); });
+    });
+  });
+  const page = await v.request('/merchant');
+  assert.equal(page.status, 200);
+  assert.match(page.html, /The shop you had open is no longer in the demo list/);
+  const fallback = (await v.state()).merchantConsoleId;
+  assert.ok(fallback && fallback !== 'google-ShopThatIsGone', 'a real shop is chosen instead');
+  // The notice is shown once; the fallback shop is then simply the open shop.
+  assert.ok(!(await v.request('/merchant')).html.includes('no longer in the demo list'));
 });
 
 test('ISOLATION 6: Smart Match honours each merchant\'s own declaration, with no leakage', async function() {

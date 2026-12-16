@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const ejs = require('ejs');
 const { app, demoStore, getMerchantCampaigns, resetMerchantCampaigns, resetReferralCooldowns } = require('../app');
 
-// The merchant Results and Business Report views must never present manufactured activity as real.
+// The merchant Overview, History and Sample insights views must never present manufactured activity as real.
 // Two kinds of figure exist and may never be added together or mislabelled:
 //   LIVE  - only from payments this prototype actually recorded since the last Reset Demo.
 //   DEMO  - fixed illustrative sample data, labelled as illustrative wherever it appears.
@@ -77,14 +77,22 @@ async function pay(v, merchantId, amount) {
   return (await v.state()).demo.transactions[0];
 }
 
-function report(v, merchantId) {
-  return v.request('/merchant/report?merchantId=' + encodeURIComponent(merchantId));
+// The old Business Report is now split: recorded figures on Overview and Payment history, the fixed
+// illustrative baseline on its own Sample business insights page. The merchant is held in the session,
+// so each helper first opens that exact shop.
+async function report(v, merchantId) {
+  await v.request('/merchant?merchantId=' + encodeURIComponent(merchantId));
+  return v.request('/merchant/insights');
 }
 function results(v, merchantId) {
-  return v.request('/merchant?merchantId=' + encodeURIComponent(merchantId) + '&tab=results');
+  return v.request('/merchant?merchantId=' + encodeURIComponent(merchantId));
+}
+async function history(v, merchantId, source) {
+  await v.request('/merchant?merchantId=' + encodeURIComponent(merchantId));
+  return v.request('/merchant/history' + (source ? '?source=' + source : ''));
 }
 function liveFeedRowCount(html) {
-  return (html.match(/class="feed-row"(?! feed-placeholder)/g) || []).length;
+  return (html.match(/class="m-pay-row"/g) || []).length;
 }
 
 // ---------------------------------------------------------------------------
@@ -94,22 +102,24 @@ function liveFeedRowCount(html) {
 test('a report with no recorded payments shows an empty live feed and zeroed live KPIs', async function() {
   const v = visitor();
   await v.request('/home');
-  const page = await report(v, 'felicia-chicken-rice');
-  assert.equal(page.status, 200);
-  assert.equal(liveFeedRowCount(page.html), 0, 'no live feed row may exist without a recorded payment');
-  assert.match(page.html, /No payments recorded yet/);
-  assert.match(page.html, /No payments have been recorded through this prototype yet/);
-  assert.match(page.html, /Payments recorded<\/small><b>0<\/b>/);
-  assert.match(page.html, /Gross sales<\/small><b>\$0\.00<\/b>/);
-  // With nothing recorded there is no basket to average, so it must not invent one.
-  assert.match(page.html, /Avg basket<\/small><b>—<\/b>/);
-  assert.match(page.html, /no live channel mix to show/);
+  const overview = await results(v, 'felicia-chicken-rice');
+  assert.equal(overview.status, 200);
+  assert.equal(liveFeedRowCount(overview.html), 0, 'no payment row may exist without a recorded payment');
+  assert.match(overview.html, /No payments recorded yet/);
+  assert.match(overview.html, /Payments<\/small><b>0<\/b>/);
+  assert.match(overview.html, /Sales<\/small><b>\$0\.00<\/b>/);
+  assert.match(overview.html, /no customer sources to show/);
+  const list = await history(v, 'felicia-chicken-rice');
+  assert.equal(liveFeedRowCount(list.html), 0);
+  assert.match(list.html, /No payments recorded yet/);
+  assert.match(list.html, /Complete a simulated payment in the customer app/);
 });
 
 test('neither report nor dashboard ships a script that manufactures feed rows', async function() {
   const v = visitor();
   await v.request('/home');
-  for (const html of [(await report(v, 'felicia-chicken-rice')).html, (await results(v, 'felicia-chicken-rice')).html]) {
+  for (const html of [(await report(v, 'felicia-chicken-rice')).html, (await results(v, 'felicia-chicken-rice')).html,
+                      (await history(v, 'felicia-chicken-rice')).html]) {
     assert.ok(!html.includes('setInterval'), 'no timer may add transactions');
     assert.ok(!html.includes('setTimeout(addRow'), 'no timer may add transactions');
     assert.ok(!html.includes('innerHTML'), 'feed rows must not be built from HTML strings');
@@ -121,26 +131,44 @@ test('neither report nor dashboard ships a script that manufactures feed rows', 
 test('the live feed holds exactly the payments that were recorded, in recorded order', async function() {
   const v = visitor();
   await v.request('/home');
-  assert.equal(liveFeedRowCount((await report(v, 'felicia-chicken-rice')).html), 0);
+  assert.equal(liveFeedRowCount((await history(v, 'felicia-chicken-rice')).html), 0);
 
   await pay(v, 'felicia-chicken-rice', '6.00');
-  let html = (await report(v, 'felicia-chicken-rice')).html;
+  let html = (await history(v, 'felicia-chicken-rice')).html;
   assert.equal(liveFeedRowCount(html), 1, 'one payment, one row');
 
   const second = visitor();
   await second.request('/home');
   await pay(second, 'felicia-chicken-rice', '9.00');
-  html = (await report(v, 'felicia-chicken-rice')).html;
+  html = (await history(v, 'felicia-chicken-rice')).html;
   assert.equal(liveFeedRowCount(html), 2, 'two payments, two rows');
   // Newest first, and the amount shown is the NETS-paid portion of each recorded payment.
   assert.ok(html.indexOf('$9.00') < html.indexOf('$6.00'), 'newest recorded payment comes first');
+  // Overview shows the same recorded payments, at most three.
+  assert.equal(liveFeedRowCount((await results(v, 'felicia-chicken-rice')).html), 2);
+});
+
+test('Overview lists at most three recent payments and links to the full history', async function() {
+  const v = visitor();
+  await v.request('/home');
+  for (const amount of ['6.00', '7.00', '8.00', '9.00']) {
+    const payer = visitor();
+    await payer.request('/home');
+    await pay(payer, 'felicia-chicken-rice', amount);
+  }
+  const overview = (await results(v, 'felicia-chicken-rice')).html;
+  assert.equal(liveFeedRowCount(overview), 3);
+  assert.ok(!overview.includes('$6.00</b>'), 'the oldest payment is left to the history page');
+  assert.match(overview, /href="\/merchant\/history"/);
+  assert.equal(liveFeedRowCount((await history(v, 'felicia-chicken-rice')).html), 4);
 });
 
 test('illustrative seed rows never appear in a live feed, on the report or the dashboard', async function() {
   const v = visitor();
   await v.request('/home');
   // Felicia ships illustrative seed feed rows dated 2026-09-18/19; none may be rendered as live.
-  for (const html of [(await report(v, 'felicia-chicken-rice')).html, (await results(v, 'felicia-chicken-rice')).html]) {
+  for (const html of [(await report(v, 'felicia-chicken-rice')).html, (await results(v, 'felicia-chicken-rice')).html,
+                      (await history(v, 'felicia-chicken-rice')).html]) {
     assert.equal(liveFeedRowCount(html), 0, 'seed rows must not render as live payments');
     assert.ok(!html.includes('2026-09-19'), 'a seed row date must not appear in a live feed');
     assert.ok(!html.includes('2026-09-18'), 'a seed row date must not appear in a live feed');
@@ -155,53 +183,57 @@ test('live KPIs count only recorded payments and never borrow the illustrative b
   const v = visitor();
   await v.request('/home');
   const seedPayments = 494; // Felicia's shipped illustrative baseline.
-  const page1 = await report(v, 'felicia-chicken-rice');
-  assert.match(page1.html, /Payments recorded<\/small><b>0<\/b>/);
-  assert.ok(!/Payments recorded<\/small><b>494<\/b>/.test(page1.html));
-  // The baseline is still shown, but in its own labelled card.
-  assert.match(page1.html, new RegExp('Sample payments</small><b>' + seedPayments + '</b>'));
+  const overview1 = (await results(v, 'felicia-chicken-rice')).html;
+  assert.match(overview1, /Payments<\/small><b>0<\/b>/);
+  assert.ok(!overview1.includes('494'), 'recorded figures never include the baseline');
+  // The baseline is still shown, but on its own labelled page.
+  assert.match((await report(v, 'felicia-chicken-rice')).html, new RegExp('Sample payments</small><b>' + seedPayments + '</b>'));
 
   await pay(v, 'felicia-chicken-rice', '6.00');
-  const page2 = await report(v, 'felicia-chicken-rice');
-  assert.match(page2.html, /Payments recorded<\/small><b>1<\/b>/, 'live count is 1, not 1 + 494');
-  assert.match(page2.html, /Gross sales<\/small><b>\$6\.00<\/b>/, 'live sales are the recorded $6.00 only');
-  assert.match(page2.html, /Avg basket<\/small><b>\$6\.00<\/b>/);
-  assert.match(page2.html, new RegExp('Sample payments</small><b>' + seedPayments + '</b>'),
-    'the baseline card is unchanged by a live payment');
+  const overview2 = (await results(v, 'felicia-chicken-rice')).html;
+  assert.match(overview2, /Payments<\/small><b>1<\/b>/, 'live count is 1, not 1 + 494');
+  assert.match(overview2, /Sales<\/small><b>\$6\.00<\/b>/, 'live sales are the recorded $6.00 only');
+  assert.match((await report(v, 'felicia-chicken-rice')).html, new RegExp('Sample payments</small><b>' + seedPayments + '</b>'),
+    'the baseline is unchanged by a live payment');
 });
 
 test('every illustrative section is labelled as sample data wherever it appears', async function() {
   const v = visitor();
   await v.request('/home');
   const html = (await report(v, 'felicia-chicken-rice')).html;
+  assert.match(html, /Sample business insights/);
+  assert.match(html, /Sample data/);
   assert.match(html, /Illustrative baseline/);
   assert.match(html, /fixed sample data/i);
-  // Each illustrative chart carries its own label, so a section read on its own is still honest.
-  for (const heading of [
-    /Illustrative baseline · sample totals/,
-    /Illustrative baseline · transactions by hour/,
-    /Illustrative baseline · payments across seven sample days/,
-    /Illustrative baseline · sample payments by channel/,
-    /Illustrative baseline · busiest periods/
-  ]) {
+  assert.match(html, /never added to your figures/);
+  for (const heading of [/Sample totals/, /Typical busy hours/, /Sample week/, /Weekday and hour pattern/, /Sample customer sources/]) {
     assert.match(html, heading);
   }
-  const illustrativeCards = (html.match(/class="card[^"]*is-illustrative/g) || []).length;
-  assert.ok(illustrativeCards >= 4, 'illustrative cards must be marked, found ' + illustrativeCards);
+  // Every section on the page is marked illustrative, so a section read on its own is still honest.
+  const illustrativeSections = (html.match(/class="m-panel[^"]*is-illustrative/g) || []).length;
+  assert.ok(illustrativeSections >= 5, 'illustrative sections must be marked, found ' + illustrativeSections);
+  // And the recorded pages carry none of the sample content.
+  const overview = (await results(v, 'felicia-chicken-rice')).html;
+  assert.ok(!/is-illustrative/.test(overview));
+  assert.ok(!/Sample payments/.test(overview));
 });
 
 test('the report claims no date range it cannot support', async function() {
   const v = visitor();
   await v.request('/home');
-  const html = (await report(v, 'felicia-chicken-rice')).html;
-  // The prototype keeps no dated per-hour or per-weekday history, so these ranges were untrue.
-  assert.ok(!html.includes('last 7 days'), 'no "last 7 days" claim without dated history');
-  assert.ok(!html.includes('last 4 weeks'), 'no "last 4 weeks" claim without dated history');
-  assert.ok(!/Today at a Glance/i.test(html), 'figures since a reset are not "today"');
-  assert.ok(!/Revenue today/i.test(html));
-  assert.match(html, /since last Reset Demo/, 'the live range must say what it actually covers');
-  assert.match(html, /no per-hour history/i);
-  assert.match(html, /no dated history/i);
+  const pages = [(await report(v, 'felicia-chicken-rice')).html, (await results(v, 'felicia-chicken-rice')).html,
+                 (await history(v, 'felicia-chicken-rice')).html];
+  for (const html of pages) {
+    // The prototype keeps no dated per-hour or per-weekday history, so these ranges were untrue.
+    assert.ok(!html.includes('last 7 days'), 'no "last 7 days" claim without dated history');
+    assert.ok(!html.includes('last 4 weeks'), 'no "last 4 weeks" claim without dated history');
+    assert.ok(!/Today at a Glance/i.test(html), 'figures since a reset are not "today"');
+    assert.ok(!/Revenue today/i.test(html));
+  }
+  assert.match(pages[1], /Since last demo reset/, 'the live range must say what it actually covers');
+  assert.match(pages[2], /since last demo reset/);
+  assert.match(pages[0], /no per-hour history/i);
+  assert.match(pages[0], /no dated history/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -228,44 +260,86 @@ test('the report keeps Smart Match, Shared Vouch and Direct Scan distinct', asyn
   assert.equal(smartTx.source, 'SMART_MATCH');
 
   const c = campaign(selected);
-  const page = await report(matched, selected);
-  assert.match(page.html, new RegExp('Smart Match</b><small>' + c.metrics.smartMatchPayments + ' payments'));
-  assert.match(page.html, new RegExp('Direct Scan</b><small>' + c.metrics.directScanPayments + ' payments'));
+  const plural = function(n) { return n + ' payment' + (n === 1 ? '' : 's'); };
+  const page = await results(matched, selected);
+  assert.match(page.html, new RegExp('Smart Match</b><small>' + plural(c.metrics.smartMatchPayments)));
+  assert.match(page.html, new RegExp('Direct Scan</b><small>' + plural(c.metrics.directScanPayments)));
   // A Direct Scan must never be counted as a Smart Match conversion.
   const directCampaign = campaign(merchantId);
   assert.equal(directCampaign.metrics.directScanPayments >= 1, true);
-  const directPage = await report(direct, merchantId);
+  const directPage = await results(direct, merchantId);
   assert.match(directPage.html, /Direct Scan<\/b><small>[1-9]/);
+
+  // The history filter shows one source at a time, and says so when a source has none.
+  const smartOnly = (await history(matched, selected, 'SMART_MATCH')).html;
+  assert.equal(liveFeedRowCount(smartOnly), c.metrics.smartMatchPayments);
+  assert.ok(!smartOnly.includes('Direct Scan ·'), 'a Smart Match filter shows no Direct Scan row');
+  if (selected !== merchantId) {
+    const none = (await history(matched, selected, 'DIRECT_SCAN')).html;
+    assert.equal(liveFeedRowCount(none), 0);
+    assert.match(none, /No Direct Scan payments yet/);
+  }
+  // An unknown source value falls back to every recorded payment rather than erroring.
+  const odd = await history(direct, merchantId, 'NOT_A_SOURCE');
+  assert.equal(odd.status, 200);
+  assert.equal(liveFeedRowCount(odd.html), campaign(merchantId).metrics.payments);
 });
 
 // ---------------------------------------------------------------------------
-// Observations: honest naming, no unsupported claims
+// Payment details: only recorded facts, only for this shop
+// ---------------------------------------------------------------------------
+
+test('payment details show recorded facts and stay with the shop that received the payment', async function() {
+  const v = visitor();
+  await v.request('/home');
+  const tx = await pay(v, 'felicia-chicken-rice', '6.00');
+  const list = (await history(v, 'felicia-chicken-rice')).html;
+  const link = list.match(/href="(\/merchant\/history\/[^"]+)"/);
+  assert.ok(link, 'a recorded payment links to its details');
+  const detail = await v.request(link[1]);
+  assert.equal(detail.status, 200);
+  assert.match(detail.html, /Purchase total<\/dt><dd>\$6\.00/);
+  assert.match(detail.html, /Amount paid by NETS<\/dt><dd>\$6\.00/);
+  assert.match(detail.html, /Direct Scan/);
+  assert.match(detail.html, new RegExp('Reference</dt><dd class="m-ref">' + tx.id.replace(/^tx-/, '').slice(0, 8).toUpperCase()));
+  // Nothing that was not recorded (such as what was bought) is invented on the detail page.
+  assert.ok(!/undefined|NaN/.test(detail.html));
+  // Another shop's console cannot open this payment.
+  await v.request('/merchant?merchantId=green-bowl');
+  assert.equal((await v.request(link[1])).status, 404);
+  assert.equal((await v.request('/merchant/history/not-a-payment')).status, 404);
+});
+
+// ---------------------------------------------------------------------------
+// No observation cards and no unsupported claims
 // ---------------------------------------------------------------------------
 
 test('observations are named as rule-based demo heuristics, not AI insights', async function() {
   const v = visitor();
   await v.request('/home');
-  const html = (await report(v, 'felicia-chicken-rice')).html;
-  assert.ok(!html.includes('AI Insights'), 'hardcoded if/else rules must not be called AI');
-  assert.match(html, /Demo observations · rule-based/);
-  assert.match(html, /fixed if\/else rules/i);
-  // A confidence badge implies a model; each observation states what it was read off instead.
-  assert.ok(!/confidence/i.test(html), 'no confidence claim without a model behind it');
-  assert.match(html, /insight-badge--basis/);
+  // The redesign removed the rule-based observation cards; nothing may call sample figures AI.
+  for (const html of [(await report(v, 'felicia-chicken-rice')).html, (await results(v, 'felicia-chicken-rice')).html]) {
+    assert.ok(!html.includes('AI Insights'), 'hardcoded figures must not be called AI');
+    assert.ok(!/Demo observations/.test(html), 'observation cards are gone');
+    assert.ok(!/insight-badge/.test(html));
+    assert.ok(!/confidence/i.test(html), 'no confidence claim without a model behind it');
+  }
 });
 
 test('no observation asserts a sales lift, return-visit or perceived-value figure', async function() {
   const v = visitor();
   await v.request('/home');
-  // Check across merchants so every branch of the rule set is exercised.
+  // Check across merchants and every merchant page that shows figures.
   for (const merchantId of ['felicia-chicken-rice', 'green-bowl', 'woodlands-noodle-bar', 'northside-wraps', 'spice-lane']) {
-    const html = (await report(v, merchantId)).html;
-    for (const claim of [
-      /lifts? slow-period sales/i, /15–25%/, /30–40%/, /2–3×/,
-      /higher next-visit rate/i, /perceived value/i, /well-positioned for repeat/i,
-      /historically/i, /could outperform/i, /drives strong return visits/i
-    ]) {
-      assert.doesNotMatch(html, claim, merchantId + ' must not assert: ' + claim);
+    for (const html of [(await report(v, merchantId)).html, (await results(v, merchantId)).html,
+                        (await v.request('/merchant/offer')).html]) {
+      for (const claim of [
+        /lifts? slow-period sales/i, /15–25%/, /30–40%/, /2–3×/,
+        /higher next-visit rate/i, /perceived value/i, /well-positioned for repeat/i,
+        /historically/i, /could outperform/i, /drives strong return visits/i
+      ]) {
+        assert.doesNotMatch(html, claim, merchantId + ' must not assert: ' + claim);
+      }
     }
   }
 });
@@ -273,50 +347,55 @@ test('no observation asserts a sales lift, return-visit or perceived-value figur
 test('an observation about live payments reflects what was actually recorded', async function() {
   const v = visitor();
   await v.request('/home');
-  const before = (await report(v, 'felicia-chicken-rice')).html;
-  assert.match(before, /No live payments recorded yet/);
+  const before = (await results(v, 'felicia-chicken-rice')).html;
+  assert.match(before, /No payments recorded yet/);
+  assert.match(before, /Payments<\/small><b>0<\/b>/);
 
   await pay(v, 'felicia-chicken-rice', '6.00');
-  const after = (await report(v, 'felicia-chicken-rice')).html;
-  assert.ok(!after.includes('No live payments recorded yet'));
-  assert.match(after, /1 payment\(s\) recorded since the last Reset Demo/);
+  const after = (await results(v, 'felicia-chicken-rice')).html;
+  assert.ok(!after.includes('No payments recorded yet'));
+  assert.match(after, /Payments<\/small><b>1<\/b>/);
+  assert.match(after, /<b>Direct Scan<\/b><small>1 payment · \$6\.00/);
 });
 
 // ---------------------------------------------------------------------------
 // Safe rendering of merchant-controlled text
 // ---------------------------------------------------------------------------
 
-test('merchant-controlled feed text is escaped, never injected as HTML', function() {
-  const template = fs.readFileSync(path.join(__dirname, '..', 'views', 'merchant-report.ejs'), 'utf8');
-  // The only unescaped output a report template may contain is the partial includes.
-  const unescaped = template.match(/<%-[\s\S]*?%>/g) || [];
-  for (const tag of unescaped) {
-    assert.match(tag, /include\('partials\//, 'unexpected unescaped output in report template: ' + tag);
+test('merchant-controlled feed text is escaped, never injected as HTML', async function() {
+  const viewsDir = path.join(__dirname, '..', 'views');
+  const files = fs.readdirSync(viewsDir).filter(function(name) { return /^merchant-.*\.ejs$/.test(name); })
+    .map(function(name) { return path.join(viewsDir, name); })
+    .concat(fs.readdirSync(path.join(viewsDir, 'partials')).filter(function(name) { return /^merchant-.*\.ejs$/.test(name); })
+      .map(function(name) { return path.join(viewsDir, 'partials', name); }));
+  assert.ok(files.length >= 10, 'expected the merchant templates, found ' + files.length);
+  // The only unescaped output a merchant template may contain is a partial include.
+  for (const file of files) {
+    const unescaped = fs.readFileSync(file, 'utf8').match(/<%-[\s\S]*?%>/g) || [];
+    for (const tag of unescaped) {
+      assert.match(tag, /^<%-\s*include\(/, 'unexpected unescaped output in ' + path.basename(file) + ': ' + tag);
+    }
   }
-  // Render the feed with hostile merchant-controlled strings and confirm they come back inert.
+  // Render a payment row with hostile strings and confirm they come back inert.
   const hostile = '<img src=x onerror=alert(1)>';
-  const rendered = ejs.render(
-    template.replace(/<%- include\([\s\S]*?\) %>/g, ''),
-    {
-      merchants: [{ id: 'm', merchantName: hostile }],
-      merchant: { id: 'm', merchantName: hostile },
-      campaign: { rewardLabel: hostile, rewardAmount: 0.5, minimumEligibleSpend: 5 },
-      tab: 'report',
-      liveKpis: { payments: 1, sales: '6.00', avgBasket: '6.00', rewardCost: '0.50', successFees: '0.10' },
-      baselineKpis: null,
-      chartHours: [], weeklyData: [], heatmapData: [], heatmapHourLabels: [],
-      liveAcquisition: { total: 1, smartMatch: { count: 1, pct: 100 }, sharedVouch: { count: 0, pct: 0 }, directScan: { count: 0, pct: 0 } },
-      baselineAcquisition: null,
-      insights: [{ icon: '🎯', headline: hostile, detail: hostile, basis: hostile }],
-      recentPayments: [{ source: 'SMART_MATCH', itemName: hostile, date: '2026-10-01', time: '12:00', displayAmount: hostile }]
-    },
-    { filename: path.join(__dirname, '..', 'views', 'merchant-report.ejs') }
-  );
+  const rowFile = path.join(viewsDir, 'partials', 'merchant-payment-row.ejs');
+  const rendered = ejs.render(fs.readFileSync(rowFile, 'utf8'), {
+    p: { id: hostile, source: 'SMART_MATCH', itemName: hostile, date: hostile, time: hostile, displayAmount: hostile },
+    sourceLabels: { SMART_MATCH: 'Smart Match' }, showDate: true
+  }, { filename: rowFile });
   assert.ok(!rendered.includes(hostile), 'hostile merchant text must not appear unescaped');
   // The escaped form legitimately contains the words as inert text, so assert on the tag itself:
   // no <img element may be created, which is what an injection would have to produce.
   assert.ok(!/<img\b/i.test(rendered), 'no element may be injected from merchant-controlled text');
   assert.match(rendered, /&lt;img src=x onerror=alert\(1\)&gt;/, 'hostile text must be rendered escaped');
+  // The same holds on a live page for a stored reward label.
+  const v = visitor();
+  await v.request('/home');
+  campaign('felicia-chicken-rice').rewardLabel = hostile;
+  await v.request('/merchant?merchantId=felicia-chicken-rice');
+  const offer = (await v.request('/merchant/offer')).html;
+  assert.ok(!offer.includes(hostile));
+  assert.ok(!/<img src=x/i.test(offer));
 });
 
 // ---------------------------------------------------------------------------
@@ -327,16 +406,17 @@ test('Reset Demo clears the live report figures and leaves the illustrative base
   const v = visitor();
   await v.request('/home');
   await pay(v, 'felicia-chicken-rice', '6.00');
-  let html = (await report(v, 'felicia-chicken-rice')).html;
+  let html = (await results(v, 'felicia-chicken-rice')).html;
   assert.equal(liveFeedRowCount(html), 1);
-  assert.match(html, /Payments recorded<\/small><b>1<\/b>/);
+  assert.match(html, /Payments<\/small><b>1<\/b>/);
 
   await v.request('/reset-demo', {});
-  html = (await report(v, 'felicia-chicken-rice')).html;
+  html = (await results(v, 'felicia-chicken-rice')).html;
   assert.equal(liveFeedRowCount(html), 0, 'reset must clear the live feed');
-  assert.match(html, /Payments recorded<\/small><b>0<\/b>/);
-  assert.match(html, /Gross sales<\/small><b>\$0\.00<\/b>/);
-  assert.match(html, /Sample payments<\/small><b>494<\/b>/, 'the illustrative baseline survives reset');
+  assert.equal(liveFeedRowCount((await history(v, 'felicia-chicken-rice')).html), 0);
+  assert.match(html, /Payments<\/small><b>0<\/b>/);
+  assert.match(html, /Sales<\/small><b>\$0\.00<\/b>/);
+  assert.match((await report(v, 'felicia-chicken-rice')).html, /Sample payments<\/small><b>494<\/b>/, 'the illustrative baseline survives reset');
 });
 
 function visitor() { return withBrowserOrigin(rawVisitor()); }

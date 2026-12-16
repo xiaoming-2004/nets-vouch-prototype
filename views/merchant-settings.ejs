@@ -1,0 +1,24 @@
+<%- include('partials/start', { title: 'Shop settings · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<% if (merchantMissing) { %><p class="m-banner m-banner--warn" role="status"><span aria-hidden="true">!</span>The shop you had open is no longer in the demo list, so <%= merchant.merchantName %> is shown instead.</p><% } %>
+<div class="m-title"><h1>Shop settings</h1></div>
+<% if (dietarySaved) { %><p class="m-banner m-banner--ok" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Changes saved.</p><% } %>
+<% if (error === 'dietary') { %><p class="m-banner m-banner--error" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16h.01"/></svg>That shop could not be found, so no dietary options were changed.</p><% } %>
+<% if (error === 'shop') { %><p class="m-banner m-banner--error" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16h.01"/></svg>That shop is not in the demo list. Nothing was changed.</p><% } %>
+<section class="m-panel m-identity">
+<span class="m-avatar m-avatar--lg" aria-hidden="true"><%= merchant.merchantName.charAt(0).toUpperCase() %></span>
+<span class="m-shop-text"><strong class="m-shop-name"><%= merchant.merchantName %></strong><small>Merchant demo</small></span>
+</section>
+<form method="POST" action="/merchant/dietary" class="m-panel dietary-card">
+<input type="hidden" name="merchantId" value="<%= merchant.id %>">
+<fieldset class="dietary-fieldset">
+<legend class="m-panel-title">Dietary options you offer</legend>
+<div class="dietary-checks m-checks">
+<% merchantDietaryOptions.forEach(function(opt) { %><label class="dietary-check"><input type="checkbox" name="<%= opt.value %>" <%= dietaryCapabilities[opt.value] ? 'checked' : '' %>><span><%= opt.label %></span></label><% }); %>
+</div>
+<p class="m-caption">Customers see these as information from your shop. Vouch does not check them for you.</p>
+</fieldset>
+<button class="button" type="submit">Save changes</button>
+</form>
+<a class="m-panel m-nav-row" href="/merchant/shops?from=settings"><span><strong>Switch demo merchant</strong></span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
+<a class="m-panel m-nav-row" href="/home"><span><strong>Return to customer app</strong></span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
+<%- include('partials/end', { active: 'settings', merchantNav: true }) %>

@@ -1,0 +1,52 @@
+<%- include('partials/start', { title: 'Edit offer · ' + merchant.merchantName, mode: 'merchant', page: 'merchant' }) %>
+<a class="m-back" href="/merchant/offer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>My offer</a>
+<div class="m-title"><h1>Edit offer</h1><p><%= merchant.merchantName %></p></div>
+<% if (error === 'label') { %><p class="m-banner m-banner--error" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16h.01"/></svg>Reward descriptions must describe a Vouch Credit and cannot promise a free item. Nothing was saved.</p>
+<% } else if (error) { %><p class="m-banner m-banner--error" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16h.01"/></svg>Check the highlighted field. Nothing was saved.</p><% } %>
+<% function fieldError(name) { return fieldErrors && fieldErrors[name]; } %>
+<form method="POST" action="/merchant/offer" class="m-form" data-offer-form data-fee="<%= feePerPayment %>" novalidate>
+<input type="hidden" name="merchantId" value="<%= merchant.id %>">
+<section class="m-panel m-fields m-fields--rows">
+<% [['rewardAmount', 'Credit per payment ($)', '0', '50', '.01'], ['minimumEligibleSpend', 'Customer spends at least ($)', '0', '1000', '.01'],
+    ['maxRewardBudgetPerDay', 'Daily reward budget ($)', '0', '100000', '.01'], ['maxRewardedPaymentsPerDay', 'Maximum rewards per day', '1', '1000', '1']].forEach(function(f) { var err = fieldError(f[0]); %>
+<label class="m-field<%= err ? ' is-invalid' : '' %>"><span><%= f[1] %></span><input name="<%= f[0] %>" type="number" inputmode="decimal" min="<%= f[2] %>" max="<%= f[3] %>" step="<%= f[4] %>" value="<%= values[f[0]] %>" required<% if (err) { %> aria-invalid="true" aria-describedby="<%= f[0] %>-error"<% } %>><% if (err) { %><small class="m-field-error" id="<%= f[0] %>-error"><%= err %></small><% } %></label>
+<% }); %>
+</section>
+
+<details class="m-panel m-expand" <%= (fieldError('startTime') || fieldError('endTime') || fieldError('rewardLabel') || error === 'label') ? 'open' : '' %>>
+<summary><span>Offer hours &amp; label</span><svg class="m-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
+<div class="m-expand-body m-fields">
+<div class="time-row">
+<label class="m-field<%= fieldError('startTime') ? ' is-invalid' : '' %>"><span>Start time</span><input name="startTime" type="time" value="<%= values.startTime %>" required<% if (fieldError('startTime')) { %> aria-invalid="true" aria-describedby="startTime-error"<% } %>><% if (fieldError('startTime')) { %><small class="m-field-error" id="startTime-error"><%= fieldError('startTime') %></small><% } %></label>
+<label class="m-field<%= fieldError('endTime') ? ' is-invalid' : '' %>"><span>End time</span><input name="endTime" type="time" value="<%= values.endTime %>" required<% if (fieldError('endTime')) { %> aria-invalid="true" aria-describedby="endTime-error"<% } %>><% if (fieldError('endTime')) { %><small class="m-field-error" id="endTime-error"><%= fieldError('endTime') %></small><% } %></label>
+</div>
+<fieldset class="field">
+<legend class="field-label" id="rewardTypeLabel">Reward type</legend>
+<small class="field-hint" id="rewardTypeHint">Customers earn Vouch Credit: money they can spend only at your shop on a later visit. The description can only say what the credit is towards.</small>
+<div class="mood-grid mood-grid--2 reward-chip-grid" role="radiogroup" aria-labelledby="rewardTypeLabel" aria-describedby="rewardTypeHint">
+<% rewardOptions.forEach(function(opt) { %><label class="mood-chip"><input type="radio" name="rewardLabel" value="<%= opt %>" <%= !isCustomLabel && values.rewardLabel === opt ? 'checked' : '' %>><span><%= rewardCreditText(values.rewardAmount, opt) %></span></label><% }); %>
+<label class="mood-chip"><input type="radio" name="rewardLabel" value="__custom__" id="rewardCustomRadio" aria-controls="rewardCustomInput" <%= isCustomLabel ? 'checked' : '' %>><span>Custom…</span></label>
+</div>
+<label class="visually-hidden" for="rewardCustomInput">Custom reward label — must describe a Vouch Credit</label>
+<input type="text" name="rewardLabelCustom" id="rewardCustomInput" class="reward-custom-input" placeholder="e.g. Vouch Credit towards a wonton side" maxlength="50" aria-describedby="rewardTypeHint" value="<%= customLabelValue %>"<%= isCustomLabel ? '' : ' hidden' %><% if (fieldError('rewardLabel')) { %> aria-invalid="true"<% } %>>
+<% if (fieldError('rewardLabel')) { %><small class="m-field-error"><%= fieldError('rewardLabel') %></small><% } %>
+</fieldset>
+</div>
+</details>
+
+<p class="m-preview" aria-live="polite" data-offer-preview>Spend <%= plainMoney(values.minimumEligibleSpend) %>, earn <%= plainMoney(values.rewardAmount) %> credit for a future visit.</p>
+
+<section class="m-panel" aria-labelledby="cost-title">
+<h2 id="cost-title" class="m-panel-title">Estimated maximum cost per day</h2>
+<dl class="m-rows">
+<div><dt>Reward budget</dt><dd data-cost-budget>$<%= (Number(values.maxRewardBudgetPerDay) || 0).toFixed(2) %></dd></div>
+<div><dt>Illustrative platform fees</dt><dd data-cost-fees>$<%= ((Number(values.maxRewardedPaymentsPerDay) || 0) * feePerPayment).toFixed(2) %></dd></div>
+<div class="m-total"><dt>Up to</dt><dd data-cost-total>$<%= ((Number(values.maxRewardBudgetPerDay) || 0) + (Number(values.maxRewardedPaymentsPerDay) || 0) * feePerPayment).toFixed(2) %></dd></div>
+</dl>
+<p class="m-caption">An upper limit based on your limits above. Actual cost is usually lower.</p>
+</section>
+
+<button class="button" type="submit">Save changes</button>
+<a class="text-button m-cancel" href="/merchant/offer">Cancel</a>
+</form>
+<%- include('partials/end', { active: 'offer', merchantNav: true }) %>

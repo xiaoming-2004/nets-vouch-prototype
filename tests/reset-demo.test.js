@@ -261,7 +261,7 @@ test('campaign configuration and illustrative baseline survive; live caps, fees,
   assert.equal(live.metrics.directScanPayments, 1);
   assert.equal(live.metrics.rewardCost, 0.50);
   assert.equal(live.metrics.payments, 1);
-  assert.match((await v.request('/merchant?merchantId=green-bowl&tab=results')).html, /\$5\.37/);
+  assert.match((await v.request('/merchant?merchantId=green-bowl')).html, /\$5\.37/);
   await reset(v);
   assert.equal(campaign('felicia-chicken-rice'), c);
   assert.deepEqual([c.rewardAmount, c.minimumEligibleSpend, c.maxRewardedPaymentsPerDay,
@@ -273,10 +273,15 @@ test('campaign configuration and illustrative baseline survive; live caps, fees,
   assert.equal(live.metrics.payments, 0);
   assert.equal(live.metrics.directScanPayments, 0);
   assert.equal(live.metrics.rewardCost, 0);
-  const results = await v.request('/merchant?merchantId=green-bowl&tab=results');
+  const results = await v.request('/merchant?merchantId=green-bowl');
   assert.equal(results.status, 200);
   assert.ok(!results.html.includes('$5.37'));
-  assert.match(results.html, /Illustrative Prototype Data/i);
+  assert.match(results.html, /No payments recorded yet/);
+  // The illustrative baseline is untouched and stays on its own labelled page.
+  const sample = await v.request('/merchant/insights');
+  assert.equal(sample.status, 200);
+  assert.match(sample.html, /Sample data/);
+  assert.match(sample.html, /Sample payments<\/small><b>\d+<\/b>/);
 });
 
 
