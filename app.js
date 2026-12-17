@@ -5434,7 +5434,8 @@ app.post('/reset-demo', async function(req, res) {
 // A session store that cannot be read (or any other failure) gets the same recovery page, never a stack trace.
 app.use(function(error, req, res, next) {
   if (error.status && error.status < 500) return next(error);
-  console.error('request failed:', error && error.name);
+  console.error('request failed:', req.method, req.path, error && error.name, error && error.message,
+    String(error && error.stack || '').split('\n').slice(1, 3).join(' | '));
   if (!res.headersSent) sessionRecovery(req, res);
 });
 
